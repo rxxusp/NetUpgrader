@@ -1,0 +1,64 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "netupgrader"
+version = "0.1.0"
+description = "Open-source Internet Speed Watchdog that tracks ISP speeds, generates weekly reports, and drafts fair complaints."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+authors = [
+  { name = "NetUpgrader Contributors" },
+]
+keywords = [
+  "internet",
+  "speedtest",
+  "isp",
+  "watchdog",
+  "network",
+  "monitoring",
+  "bandwidth",
+]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Environment :: Console",
+  "Environment :: Web Environment",
+  "Intended Audience :: End Users/Desktop",
+  "License :: OSI Approved :: MIT License",
+  "Operating System :: MacOS",
+  "Operating System :: Microsoft :: Windows",
+  "Operating System :: POSIX :: Linux",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Internet",
+  "Topic :: System :: Networking :: Monitoring",
+]
+dependencies = []
+
+[project.optional-dependencies]
+speedtest = ["speedtest-cli>=2.1.3"]
+dev = ["pytest>=8.0"]
+
+[project.urls]
+Homepage = "https://github.com/rxxusp/NetUpgrader"
+Repository = "https://github.com/rxxusp/NetUpgrader"
+Issues = "https://github.com/rxxusp/NetUpgrader/issues"
+
+[project.scripts]
+netupgrader = "netupgrader.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["netupgrader*"]
+
+[tool.setuptools.package-data]
+netupgrader = ["static/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

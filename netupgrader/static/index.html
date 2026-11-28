@@ -1,0 +1,447 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>NetUpgrader — Internet Speed Watchdog</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none'%3E%3Crect width='24' height='24' rx='6' fill='%232563eb'/%3E%3Cpath d='M5 16a7 7 0 0 1 14 0' stroke='%23fff' stroke-width='2.2' stroke-linecap='round'/%3E%3Cpath d='M12 16l3.5-4.5' stroke='%23fff' stroke-width='2.2' stroke-linecap='round'/%3E%3Ccircle cx='12' cy='16' r='1.8' fill='%23fff'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Header -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
+            <path d="M4 16a8 8 0 0 1 16 0" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
+            <path d="M12 16l4-5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/>
+            <circle cx="12" cy="16" r="2" fill="currentColor"/>
+          </svg>
+        </div>
+        <div>
+          <h1 class="brand-title">NetUpgrader</h1>
+          <p class="brand-subtitle" id="header-isp-subtitle">Internet Speed Watchdog</p>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <span id="global-status-pill" class="pill pill-neutral">Loading…</span>
+        <span id="schedule-badge" class="pill pill-muted" title="Background hourly speed checks">Hourly Checks: Off</span>
+        <button type="button" id="toggle-settings-btn" class="btn btn-secondary">Settings</button>
+      </div>
+    </header>
+
+    <!-- Toast banner -->
+    <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+    <!-- Complaint Ready Banner -->
+    <section id="complaint-ready-banner" class="alert-banner hidden" aria-live="polite">
+      <div class="alert-banner-text">
+        <strong>Your speeds have been consistently below your plan.</strong>
+        <span id="complaint-banner-detail">A polite complaint draft with your speed log is ready for your review. Nothing has been sent yet.</span>
+      </div>
+      <button type="button" id="banner-review-complaint-btn" class="btn btn-warning">
+        Review &amp; Confirm Complaint
+      </button>
+    </section>
+
+    <!-- 1. Setup / Settings Card -->
+    <section id="setup-card" class="card setup-card hidden">
+      <div class="card-header">
+        <div>
+          <h2 id="setup-card-title">Quick Setup</h2>
+          <p class="muted">Tell NetUpgrader what speeds you pay for. You can change these anytime.</p>
+        </div>
+        <button type="button" id="close-settings-btn" class="btn btn-ghost hidden">Close</button>
+      </div>
+
+      <form id="config-form" class="setup-form">
+        <!-- ISP & Plan -->
+        <div class="form-section">
+          <div class="section-row">
+            <h3>1. Your Internet Provider &amp; Plan</h3>
+            <button type="button" id="detect-isp-btn" class="btn btn-secondary btn-sm">
+              Auto-Detect My ISP
+            </button>
+          </div>
+          <p id="detect-isp-result" class="helper-text hidden"></p>
+
+          <div class="form-grid">
+            <label class="field">
+              <span>Internet Provider (ISP)</span>
+              <input type="text" id="cfg-provider-name" list="isp-datalist" placeholder="e.g. Comcast / Xfinity" />
+              <datalist id="isp-datalist"></datalist>
+            </label>
+            <label class="field">
+              <span>Provider Support Email</span>
+              <input type="email" id="cfg-provider-email" placeholder="support@your-isp.com" />
+            </label>
+            <label class="field">
+              <span>Promised Download Speed (Mbps)</span>
+              <input type="number" id="cfg-plan-download" min="0" step="any" placeholder="e.g. 300" />
+            </label>
+            <label class="field">
+              <span>Promised Upload Speed (Mbps)</span>
+              <input type="number" id="cfg-plan-upload" min="0" step="any" placeholder="e.g. 20" />
+            </label>
+            <label class="field">
+              <span>Country (for next-step info)</span>
+              <select id="cfg-country">
+                <option value="US">United States</option>
+                <option value="CA">Canada</option>
+                <option value="UK">United Kingdom</option>
+                <option value="EU">European Union</option>
+                <option value="AU">Australia</option>
+                <option value="OTHER">Other</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Your Name <small class="muted">(optional)</small></span>
+              <input type="text" id="cfg-customer-name" placeholder="Alex Rivera" />
+            </label>
+          </div>
+        </div>
+
+        <!-- Background Hourly Schedule -->
+        <div class="form-section">
+          <div class="schedule-row">
+            <div>
+              <h3>2. Hourly Background Speed Checks</h3>
+              <p class="muted" id="schedule-detail-text">
+                Automatically runs a quiet speed test once per hour (skipping if your network is busy).
+              </p>
+            </div>
+            <button type="button" id="toggle-schedule-btn" class="btn btn-secondary">
+              Enable Hourly Background Checks
+            </button>
+          </div>
+        </div>
+
+        <!-- Safety & Optional Email -->
+        <div class="form-section">
+          <h3>3. Safety &amp; Optional Email</h3>
+
+          <label class="toggle-row">
+            <input type="checkbox" id="cfg-confirm-before-send" checked />
+            <span>
+              <strong>Always ask before sending a complaint email</strong>
+              <small class="muted block">Recommended — NetUpgrader will prepare the email and wait for your explicit approval.</small>
+            </span>
+          </label>
+
+          <label class="toggle-row">
+            <input type="checkbox" id="cfg-email-enabled" />
+            <span>
+              <strong>Enable outgoing email</strong>
+              <small class="muted block">Optional — needed only if you want to email weekly reports or ISP complaints directly.</small>
+            </span>
+          </label>
+
+          <div id="email-fields-panel" class="email-panel hidden">
+            <div class="form-grid">
+              <label class="field">
+                <span>Email Provider Preset</span>
+                <select id="cfg-email-preset">
+                  <option value="custom">Custom SMTP</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>Your Email / SMTP Username</span>
+                <input type="email" id="cfg-email-username" placeholder="you@gmail.com" />
+              </label>
+              <label class="field">
+                <span>App Password / SMTP Password</span>
+                <input type="password" id="cfg-email-password" placeholder="Enter password or app password" autocomplete="new-password" />
+              </label>
+              <label class="field">
+                <span>From Address</span>
+                <input type="email" id="cfg-email-from" placeholder="you@gmail.com" />
+              </label>
+              <label class="field">
+                <span>SMTP Host</span>
+                <input type="text" id="cfg-smtp-host" placeholder="smtp.gmail.com" />
+              </label>
+              <label class="field">
+                <span>SMTP Port</span>
+                <input type="number" id="cfg-smtp-port" min="1" max="65535" value="587" />
+              </label>
+            </div>
+            <p id="smtp-preset-note" class="helper-text"></p>
+            <div class="inline-checks">
+              <label class="checkbox-inline">
+                <input type="checkbox" id="cfg-smtp-tls" checked />
+                <span>STARTTLS (port 587)</span>
+              </label>
+              <label class="checkbox-inline">
+                <input type="checkbox" id="cfg-smtp-ssl" />
+                <span>SSL (port 465)</span>
+              </label>
+              <label class="checkbox-inline">
+                <input type="checkbox" id="cfg-weekly-report-email" />
+                <span>Send weekly speed summary email</span>
+              </label>
+            </div>
+          </div>
+
+          <details class="advanced-details">
+            <summary>Advanced fairness settings (defaults work great)</summary>
+            <div class="form-grid advanced-grid">
+              <label class="field">
+                <span>Evaluation Window (days)</span>
+                <input type="number" id="cfg-eval-days" min="1" max="365" value="14" />
+              </label>
+              <label class="field">
+                <span>Minimum Tests Before Complaint</span>
+                <input type="number" id="cfg-min-tests" min="1" value="200" />
+              </label>
+              <label class="field">
+                <span>Speed Threshold (% of Plan)</span>
+                <input type="number" id="cfg-threshold-pct" min="1" max="100" value="80" />
+              </label>
+              <label class="field">
+                <span>Busy Network Skip Threshold (Mbps)</span>
+                <input type="number" id="cfg-busy-mbps" min="0" step="0.5" value="5" />
+              </label>
+              <label class="field">
+                <span>ISP Account Number (optional)</span>
+                <input type="text" id="cfg-account-number" placeholder="Optional" />
+              </label>
+            </div>
+          </details>
+        </div>
+
+        <div class="form-actions">
+          <button type="submit" id="save-config-btn" class="btn btn-primary">Save Settings</button>
+          <span id="save-config-hint" class="muted"></span>
+        </div>
+      </form>
+    </section>
+
+    <!-- 2. Dashboard Overview -->
+    <section class="action-bar">
+      <div class="action-bar-left">
+        <button type="button" id="run-test-btn" class="btn btn-primary btn-lg">
+          <span class="btn-spinner hidden" id="run-test-spinner" aria-hidden="true"></span>
+          <span id="run-test-label">Run Speed Test Now</span>
+        </button>
+        <a href="/api/export.csv" class="btn btn-secondary" download="netupgrader-speed-log.csv">
+          Export CSV
+        </a>
+      </div>
+      <div id="last-test-caption" class="muted">No speed tests yet.</div>
+    </section>
+
+    <section class="stats-grid" aria-label="Speed overview">
+      <!-- Card 1: Average Download vs Plan -->
+      <article class="card stat-card">
+        <div class="stat-label-row">
+          <span class="stat-label">Average Download vs Plan</span>
+          <span id="stat-pct-pill" class="pill pill-neutral">—</span>
+        </div>
+        <div class="stat-value" id="stat-avg-down">— <span class="stat-unit">Mbps</span></div>
+        <div class="progress-track" aria-hidden="true">
+          <div class="progress-fill" id="stat-progress-fill" style="width: 0%"></div>
+          <div class="progress-threshold-marker" id="stat-threshold-marker" style="left: 80%" title="80% threshold"></div>
+        </div>
+        <p class="stat-meta" id="stat-plan-meta">Set your plan speed in Settings to compare.</p>
+      </article>
+
+      <!-- Card 2: Connection Quality & Type -->
+      <article class="card stat-card">
+        <div class="stat-label-row">
+          <span class="stat-label">Connection Quality &amp; Type</span>
+          <span id="stat-conn-badge" class="pill pill-neutral">—</span>
+        </div>
+        <div class="stat-value" id="stat-conn-summary">—</div>
+        <p class="stat-meta" id="stat-conn-detail">Wired vs Wi-Fi breakdown appears after your first test.</p>
+        <div id="wifi-caveat-box" class="inline-notice hidden">
+          Most tests are on Wi-Fi. Consider running a few tests over an Ethernet cable so your ISP cannot blame Wi-Fi signal.
+        </div>
+      </article>
+
+      <!-- Card 3: Complaint Readiness -->
+      <article class="card stat-card">
+        <div class="stat-label-row">
+          <span class="stat-label">Complaint Readiness</span>
+          <span id="stat-readiness-pill" class="pill pill-neutral">Gathering Data</span>
+        </div>
+        <div class="stat-value" id="stat-test-progress">0 / 200</div>
+        <p class="stat-meta" id="stat-readiness-detail">14-day window • waiting for data</p>
+        <ul id="stat-reasons-list" class="reasons-list"></ul>
+      </article>
+    </section>
+
+    <!-- 3. Speed Trend Chart & Recent Tests -->
+    <section class="card chart-card">
+      <div class="card-header">
+        <div>
+          <h2>Speed Trend</h2>
+          <p class="muted" id="chart-subtitle">Download and upload speeds over time compared to your promised plan.</p>
+        </div>
+        <div class="chart-legend">
+          <span class="legend-item"><i class="dot dot-down"></i>Download</span>
+          <span class="legend-item"><i class="dot dot-up"></i>Upload</span>
+          <span class="legend-item"><i class="line-swatch line-plan"></i>Plan</span>
+          <span class="legend-item"><i class="line-swatch line-threshold"></i>Threshold</span>
+        </div>
+      </div>
+
+      <div id="chart-container" class="chart-container">
+        <div id="chart-empty" class="empty-state">
+          Run your first speed test to see your speed trend chart.
+        </div>
+        <svg id="speed-chart" class="speed-chart hidden" viewBox="0 0 820 260" role="img" aria-label="Speed history chart"></svg>
+        <div id="chart-tooltip" class="chart-tooltip hidden"></div>
+      </div>
+
+      <div class="recent-tests-section">
+        <div class="section-row">
+          <h3>Recent Speed Tests</h3>
+          <span class="muted" id="recent-count-label">0 recorded</span>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Time</th>
+                <th>Download</th>
+                <th>Upload</th>
+                <th>Ping</th>
+                <th>Connection</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody id="recent-tests-body">
+              <tr>
+                <td colspan="6" class="empty-cell">No speed tests recorded yet.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- 4. Weekly Report & Complaint Panel -->
+    <section class="bottom-grid">
+      <!-- Weekly Report Card -->
+      <article class="card">
+        <div class="card-header">
+          <div>
+            <h2>Weekly Report</h2>
+            <p class="muted">A clear 7-day summary of your connection.</p>
+          </div>
+          <button type="button" id="send-weekly-email-btn" class="btn btn-secondary btn-sm">
+            Send Weekly Report Email
+          </button>
+        </div>
+
+        <div id="weekly-highlights" class="weekly-highlights">
+          <div class="mini-stat">
+            <span class="mini-label">7-Day Avg Down</span>
+            <strong id="weekly-avg-down">—</strong>
+          </div>
+          <div class="mini-stat">
+            <span class="mini-label">7-Day Avg Up</span>
+            <strong id="weekly-avg-up">—</strong>
+          </div>
+          <div class="mini-stat">
+            <span class="mini-label">7-Day Tests</span>
+            <strong id="weekly-tests-count">0</strong>
+          </div>
+        </div>
+
+        <pre id="weekly-report-text" class="report-preview">Loading weekly summary…</pre>
+
+        <div class="next-steps-box">
+          <h3>Suggested Next Steps (Optional)</h3>
+          <p class="muted small-note">
+            NetUpgrader never files regulator complaints or escalates automatically — you are always in control.
+          </p>
+          <ul id="next-steps-list" class="next-steps-list"></ul>
+        </div>
+      </article>
+
+      <!-- Complaint Panel Card -->
+      <article class="card">
+        <div class="card-header">
+          <div>
+            <h2>ISP Complaint</h2>
+            <p class="muted">Polite, evidence-backed email with your CSV speed log attached.</p>
+          </div>
+        </div>
+
+        <div id="complaint-status-box" class="complaint-status-box">
+          <p id="complaint-status-text" class="muted">Checking eligibility…</p>
+          <div class="complaint-actions">
+            <button type="button" id="open-complaint-modal-btn" class="btn btn-primary">
+              Preview Complaint Draft
+            </button>
+          </div>
+        </div>
+
+        <div class="sent-history-box">
+          <h3>Sent Complaints</h3>
+          <ul id="sent-complaints-list" class="sent-list">
+            <li class="muted">No complaints sent yet.</li>
+          </ul>
+        </div>
+      </article>
+    </section>
+  </div>
+
+  <!-- Mandatory "Send It?" Confirmation Modal -->
+  <div id="complaint-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div>
+          <h2 id="modal-title">Review Complaint Before Sending</h2>
+          <p class="muted">Check every detail below. Nothing is sent until you confirm.</p>
+        </div>
+        <button type="button" id="close-modal-btn" class="btn btn-ghost" aria-label="Close">✕</button>
+      </div>
+
+      <div id="modal-criteria-note" class="inline-notice hidden"></div>
+
+      <div class="modal-body">
+        <label class="field">
+          <span>Recipient (ISP Support Email)</span>
+          <input type="email" id="modal-to-email" placeholder="support@your-isp.com" />
+        </label>
+        <label class="field">
+          <span>Email Subject</span>
+          <input type="text" id="modal-subject" />
+        </label>
+        <label class="field">
+          <span>Email Message</span>
+          <textarea id="modal-body-text" rows="11"></textarea>
+        </label>
+
+        <div class="attachment-row">
+          <span>Attached CSV Log:</span>
+          <a id="modal-attachment-link" href="/api/export.csv" download="netupgrader-speed-log.csv" class="pill pill-neutral">
+            netupgrader-speed-log.csv
+          </a>
+        </div>
+
+        <label class="confirm-check-box">
+          <input type="checkbox" id="modal-confirm-checkbox" />
+          <span>
+            <strong>Yes, I have reviewed this complaint and want to send it.</strong>
+            <small class="muted block">Clicking send will email your ISP support address with the attached CSV spreadsheet.</small>
+          </span>
+        </label>
+      </div>
+
+      <div class="modal-footer">
+        <button type="button" id="cancel-modal-btn" class="btn btn-secondary">Cancel</button>
+        <button type="button" id="confirm-send-complaint-btn" class="btn btn-primary" disabled>
+          Yes, Send Complaint Email
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
