@@ -126,6 +126,33 @@ class TestStorage(unittest.TestCase):
             self.assertEqual(len(sent_list), 1)
             self.assertEqual(sent_list[0]["to_email"], "support@isp.example")
 
+    def test_append_migrates_legacy_ten_column_csv(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            history_path = tmp_path / "history.csv"
+            history_path.write_text(
+                "timestamp,download_mbps,upload_mbps,ping_ms,server_name,connection_type,skipped,skip_reason,busy_mbps,engine\n"
+                "2026-05-01T00:00:00Z,120.5,22.0,15.0,Cloudflare,wired,False,,0.2,cloudflare\n",
+                encoding="utf-8",
+            )
+            new_row = SpeedTestResult(
+                timestamp="2026-05-01T01:00:00Z",
+                download_mbps=140.0,
+                upload_mbps=25.0,
+                ping_ms=12.0,
+                server_name="Cloudflare",
+                connection_type="wired",
+                jitter_ms=2.4,
+                engine="cloudflare",
+            )
+            append_result(new_row, data_dir=tmp_path)
+
+            loaded = load_results(data_dir=tmp_path, include_skipped=True)
+            self.assertEqual(len(loaded), 2)
+            self.assertEqual(loaded[0].download_mbps, 120.5)
+            self.assertEqual(loaded[0].jitter_ms, 0.0)
+            self.assertEqual(loaded[1].jitter_ms, 2.4)
+
 
 class TestAnalyzer(unittest.TestCase):
     def test_empty_results(self) -> None:
@@ -290,6 +317,30 @@ class TestAnalyzer(unittest.TestCase):
         self.assertEqual(summary.slowest_hours[1].label, "7:00 PM - 8:00 PM")
         self.assertIsInstance(summary.slowest_hours[0], HourlyBucket)
         self.assertEqual(summary.slowest_hours[0].to_dict()["avg_download_mbps"], 35.0)
+
+    def test_percentile_consistency_jitter_and_peak_congestion(self) -> None:
+        cfg = Config(plan_download_mbps=100.0, threshold_percent=80.0, min_tests=5)
+        day = datetime(2026, 5, 10, 0, 0, tzinfo=timezone.utc)
+        results = [
+            SpeedTestResult((day.replace(hour=9)).strftime("%Y-%m-%dT%H:%M:%SZ"), 95.0, 20.0, 12.0, "S", "wired", jitter_ms=2.0),
+            SpeedTestResult((day.replace(hour=10)).strftime("%Y-%m-%dT%H:%M:%SZ"), 90.0, 20.0, 12.0, "S", "wired", jitter_ms=4.0),
+            SpeedTestResult((day.replace(hour=14)).strftime("%Y-%m-%dT%H:%M:%SZ"), 85.0, 20.0, 14.0, "S", "wired", jitter_ms=3.0),
+            SpeedTestResult((day.replace(hour=20)).strftime("%Y-%m-%dT%H:%M:%SZ"), 30.0, 10.0, 25.0, "S", "wired", jitter_ms=6.0),
+            SpeedTestResult((day + timedelta(days=1)).replace(hour=20).strftime("%Y-%m-%dT%H:%M:%SZ"), 40.0, 10.0, 25.0, "S", "wired", jitter_ms=5.0),
+            SpeedTestResult((day.replace(hour=21)).strftime("%Y-%m-%dT%H:%M:%SZ"), 0.0, 0.0, 0.0, "", "vpn", skipped=True, skip_reason="vpn_active"),
+            SpeedTestResult((day.replace(hour=22)).strftime("%Y-%m-%dT%H:%M:%SZ"), 0.0, 0.0, 0.0, "", "wired", skipped=True, skip_reason="test_failed", error="timeout"),
+        ]
+        summary = analyze_results(results, cfg)
+        self.assertEqual(summary.total_tests, 5)
+        self.assertEqual(summary.skipped_tests, 1)
+        self.assertEqual(summary.vpn_skipped_tests, 1)
+        self.assertEqual(summary.failed_tests, 1)
+        self.assertEqual(summary.consistency_pct, 60.0)
+        self.assertEqual(summary.avg_jitter_ms, 4.0)
+        self.assertAlmostEqual(summary.p10_download_mbps, 34.0, places=1)
+        self.assertTrue(summary.peak_congestion_warning)
+        self.assertTrue(any("Peak-hour congestion" in r for r in summary.reasons))
+        self.assertTrue(any("failed" in r.lower() for r in summary.reasons))
 
 
 if __name__ == "__main__":

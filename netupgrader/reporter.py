@@ -92,6 +92,30 @@ def get_next_steps(country: str = "US", provider_name: str = "") -> list[str]:
             "with the Telecommunications Industry Ombudsman (TIO) at https://www.tio.com.au "
             "(NetUpgrader never escalates automatically)."
         )
+    elif effective_country in {"DE", "DEU", "GERMANY"}:
+        steps.append(
+            "If the issue persists after contacting your ISP, you can manually submit a complaint "
+            "to the Bundesnetzagentur at https://www.bundesnetzagentur.de "
+            "(NetUpgrader never escalates automatically)."
+        )
+    elif effective_country in {"FR", "FRA", "FRANCE"}:
+        steps.append(
+            "If the issue persists after contacting your ISP, you can manually report the issue "
+            "via Arcep's consumer portal at https://jalerte.arcep.fr/ "
+            "(NetUpgrader never escalates automatically)."
+        )
+    elif effective_country in {"NL", "NLD", "NETHERLANDS"}:
+        steps.append(
+            "If the issue persists after contacting your ISP, you can review consumer guidance "
+            "at ACM ConsuWijzer (https://www.consuwijzer.nl/) "
+            "(NetUpgrader never escalates automatically)."
+        )
+    elif effective_country in {"EU", "EEA"}:
+        steps.append(
+            "If the issue persists after contacting your ISP, you can manually share your CSV "
+            "speed log with your national EU telecommunications regulator (NRAs coordinated by BEREC "
+            "at https://www.berec.europa.eu) (NetUpgrader never escalates automatically)."
+        )
     else:
         steps.append(
             "If the issue persists after contacting your ISP, you can manually share your CSV "
@@ -119,6 +143,8 @@ def _format_connection_summary_line(summary: AnalysisSummary) -> str:
             f"Wi-Fi: {summary.wifi_count} tests "
             f"(avg {summary.wifi_avg_download_mbps:.1f} Mbps download)"
         )
+    if summary.vpn_count > 0:
+        parts.append(f"VPN (--force): {summary.vpn_count} tests")
     if summary.unknown_conn_count > 0:
         parts.append(f"Other/Unknown: {summary.unknown_conn_count} tests")
 
@@ -185,6 +211,7 @@ def build_complaint_draft(
                 f"({summary.download_pct_of_plan:.1f}% of advertised {plan_dl_str})"
             ),
             f"- Median Download Speed: {summary.median_download_mbps:.1f} Mbps",
+            f"- 10th-Percentile (Slow-Hour) Download Speed: {summary.p10_download_mbps:.1f} Mbps",
             (
                 f"- Worst / Best Download Speed: {summary.worst_download_mbps:.1f} Mbps / "
                 f"{summary.best_download_mbps:.1f} Mbps"
@@ -198,10 +225,28 @@ def build_complaint_draft(
                     else ""
                 )
             ),
-            f"- Average Ping Latency: {summary.avg_ping_ms:.1f} ms",
+            (
+                f"- Average Ping Latency: {summary.avg_ping_ms:.1f} ms"
+                + (f" (jitter {summary.avg_jitter_ms:.1f} ms)" if summary.avg_jitter_ms > 0 else "")
+            ),
             f"- Connection Breakdown: {_format_connection_summary_line(summary)}",
         ]
     )
+
+    if summary.plan_download_mbps > 0 and summary.total_tests > 0:
+        lines.append(
+            f"- Plan Consistency: {summary.consistency_pct:.1f}% of completed tests met at least "
+            f"{config.threshold_percent:g}% of the subscribed plan"
+        )
+    if summary.failed_tests > 0:
+        lines.append(
+            f"- Connection Errors/Outages: {summary.failed_tests} scheduled test(s) could not complete"
+        )
+    if summary.peak_congestion_warning and summary.slowest_hours:
+        lines.append(
+            f"- Peak-Hour Congestion Pattern: {summary.slowest_hours[0].label} (UTC) averaged only "
+            f"{summary.slowest_hours[0].avg_download_mbps:.1f} Mbps"
+        )
 
     if summary.wired_count > 0:
         lines.append(
@@ -354,14 +399,27 @@ def format_weekly_report_text(
                 "",
                 "Speed Details:",
                 f"  Download : avg {summary.avg_download_mbps:.1f} | median {summary.median_download_mbps:.1f} | "
-                f"worst {summary.worst_download_mbps:.1f} | best {summary.best_download_mbps:.1f} Mbps",
+                f"p10 {summary.p10_download_mbps:.1f} | worst {summary.worst_download_mbps:.1f} | best {summary.best_download_mbps:.1f} Mbps",
                 f"  Upload   : avg {summary.avg_upload_mbps:.1f} | worst {summary.worst_upload_mbps:.1f} Mbps"
                 + (
                     f" ({summary.upload_pct_of_plan:.1f}% of plan)"
                     if summary.plan_upload_mbps > 0
                     else ""
                 ),
-                f"  Ping     : avg {summary.avg_ping_ms:.1f} ms",
+                (
+                    f"  Ping     : avg {summary.avg_ping_ms:.1f} ms"
+                    + (f" | jitter {summary.avg_jitter_ms:.1f} ms" if summary.avg_jitter_ms > 0 else "")
+                ),
+                *(
+                    [f"  Consistency : {summary.consistency_pct:.1f}% of tests met {config.threshold_percent:g}% target"]
+                    if summary.plan_download_mbps > 0
+                    else []
+                ),
+                *(
+                    [f"  Failed   : {summary.failed_tests} test(s) failed due to connection errors"]
+                    if summary.failed_tests > 0
+                    else []
+                ),
                 "",
                 "Connection Type Breakdown:",
                 f"  {_format_connection_summary_line(summary)}",
@@ -520,11 +578,12 @@ def format_weekly_report_html(
 
     <table style="width:100%;border-collapse:collapse;font-size:14px;margin-bottom:14px;">
       <tr>
-        <td style="padding:8px;background:#f8fafc;border:1px solid #e2e8f0;"><strong>Completed Tests</strong><br>{summary.total_tests} ({summary.skipped_tests} skipped)</td>
-        <td style="padding:8px;background:#f8fafc;border:1px solid #e2e8f0;"><strong>Median / Worst Down</strong><br>{summary.median_download_mbps:.1f} / {summary.worst_download_mbps:.1f} Mbps</td>
-        <td style="padding:8px;background:#f8fafc;border:1px solid #e2e8f0;"><strong>Avg Upload / Ping</strong><br>{summary.avg_upload_mbps:.1f} Mbps / {summary.avg_ping_ms:.1f} ms</td>
+        <td style="padding:8px;background:#f8fafc;border:1px solid #e2e8f0;"><strong>Completed Tests</strong><br>{summary.total_tests} ({summary.skipped_tests} skipped{f", {summary.failed_tests} failed" if summary.failed_tests > 0 else ""})</td>
+        <td style="padding:8px;background:#f8fafc;border:1px solid #e2e8f0;"><strong>Median / P10 / Worst</strong><br>{summary.median_download_mbps:.1f} / {summary.p10_download_mbps:.1f} / {summary.worst_download_mbps:.1f} Mbps</td>
+        <td style="padding:8px;background:#f8fafc;border:1px solid #e2e8f0;"><strong>Avg Upload / Ping</strong><br>{summary.avg_upload_mbps:.1f} Mbps / {summary.avg_ping_ms:.1f} ms{f" (jitter {summary.avg_jitter_ms:.1f} ms)" if summary.avg_jitter_ms > 0 else ""}</td>
       </tr>
     </table>
+    {f"<p style='font-size:13px;color:#475569;margin:6px 0;'><strong>Plan Consistency:</strong> {summary.consistency_pct:.1f}% of tests met at least {config.threshold_percent:g}% of plan.</p>" if summary.plan_download_mbps > 0 and summary.total_tests > 0 else ""}
 
     <p style="font-size:13px;color:#475569;margin:10px 0;">
       <strong>Connection Breakdown:</strong> {html.escape(_format_connection_summary_line(summary))}

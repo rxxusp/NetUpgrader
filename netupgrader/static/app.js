@@ -8,9 +8,49 @@
     settingsOpen: false,
     currentDraft: null,
     hasPassword: false,
+    chartRange: "14",
+    theme: "auto",
   };
 
   const $ = (id) => document.getElementById(id);
+
+  function escapeHtml(value) {
+    return String(value ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function applyTheme(theme) {
+    const valid = ["auto", "light", "dark"].includes(theme) ? theme : "auto";
+    state.theme = valid;
+    if (valid === "auto") {
+      document.documentElement.removeAttribute("data-theme");
+    } else {
+      document.documentElement.setAttribute("data-theme", valid);
+    }
+    try {
+      localStorage.setItem("netupgrader_theme", valid);
+    } catch (_err) {
+      // ignore storage restrictions
+    }
+    const btn = $("theme-toggle-btn");
+    if (btn) {
+      btn.textContent = `Theme: ${valid.charAt(0).toUpperCase() + valid.slice(1)}`;
+    }
+  }
+
+  function initTheme() {
+    let saved = "auto";
+    try {
+      saved = localStorage.getItem("netupgrader_theme") || "auto";
+    } catch (_err) {
+      saved = "auto";
+    }
+    applyTheme(saved);
+  }
 
   function showToast(message, kind = "info") {
     const el = $("toast");
@@ -56,6 +96,7 @@
     const normalized = String(conn || "unknown").toLowerCase();
     if (normalized === "wired") return '<span class="pill pill-success">Wired</span>';
     if (normalized === "wifi") return '<span class="pill pill-info">Wi-Fi</span>';
+    if (normalized === "vpn") return '<span class="pill pill-warning">VPN</span>';
     return '<span class="pill pill-muted">Unknown</span>';
   }
 
@@ -87,7 +128,9 @@
     $("cfg-country").value = cfg.country || "US";
     $("cfg-customer-name").value = cfg.customer_name || "";
     $("cfg-account-number").value = cfg.account_number || "";
+    $("cfg-skip-on-vpn").checked = cfg.skip_on_vpn !== false;
     $("cfg-confirm-before-send").checked = cfg.confirm_before_send !== false;
+    $("cfg-preferred-engine").value = cfg.preferred_engine || "auto";
 
     $("cfg-eval-days").value = cfg.evaluation_days || 14;
     $("cfg-min-tests").value = cfg.min_tests || 200;
@@ -209,6 +252,7 @@
 
     if (s14.total_tests > 0) {
       avgDownEl.innerHTML = `${formatNum(s14.avg_download_mbps)} <span class="stat-unit">Mbps</span>`;
+      const jitterSuffix = s14.avg_jitter_ms > 0 ? ` (jitter ${formatNum(s14.avg_jitter_ms, 0)} ms)` : "";
       if (cfg.plan_download_mbps > 0) {
         const pct = Math.max(0, Number(s14.download_pct_of_plan || 0));
         pctPill.textContent = `${pct.toFixed(0)}% of plan`;
@@ -217,13 +261,13 @@
         fill.style.width = `${Math.min(100, pct)}%`;
         fill.className = `progress-fill ${healthy ? "is-healthy" : "is-low"}`;
         $("stat-plan-meta").textContent =
-          `Plan: ${cfg.plan_download_mbps} Mbps • Avg Upload: ${formatNum(s14.avg_upload_mbps)} Mbps • Ping: ${formatNum(s14.avg_ping_ms, 0)} ms`;
+          `Plan: ${cfg.plan_download_mbps} Mbps • Consistency: ${formatNum(s14.consistency_pct, 0)}% • P10: ${formatNum(s14.p10_download_mbps)} Mbps • Ping: ${formatNum(s14.avg_ping_ms, 0)} ms${jitterSuffix}`;
       } else {
         pctPill.textContent = "No plan set";
         pctPill.className = "pill pill-muted";
         fill.style.width = "0%";
         $("stat-plan-meta").textContent =
-          `Avg Upload: ${formatNum(s14.avg_upload_mbps)} Mbps • Ping: ${formatNum(s14.avg_ping_ms, 0)} ms`;
+          `Median: ${formatNum(s14.median_download_mbps)} Mbps • Avg Upload: ${formatNum(s14.avg_upload_mbps)} Mbps • Ping: ${formatNum(s14.avg_ping_ms, 0)} ms${jitterSuffix}`;
       }
     } else {
       avgDownEl.innerHTML = `— <span class="stat-unit">Mbps</span>`;
@@ -366,20 +410,79 @@
     const recent = results.slice().reverse().slice(0, 25);
     recent.forEach((r) => {
       const tr = document.createElement("tr");
-      const statusBadge = r.skipped
-        ? `<span class="pill pill-warning">Skipped (${r.busy_mbps ? formatNum(r.busy_mbps) + " Mbps busy" : "busy"})</span>`
-        : '<span class="pill pill-success">Completed</span>';
+      let statusBadge = '<span class="pill pill-success">Completed</span>';
+      if (r.skipped) {
+        if (r.skip_reason === "vpn_active") {
+          statusBadge = '<span class="pill pill-warning">Skipped (VPN)</span>';
+        } else if (r.skip_reason === "test_failed") {
+          statusBadge = `<span class="pill pill-danger" title="${escapeHtml(r.error || "Test failed")}">Failed</span>`;
+        } else {
+          statusBadge = `<span class="pill pill-warning">Skipped (${r.busy_mbps ? `${escapeHtml(formatNum(r.busy_mbps))} Mbps busy` : "busy"})</span>`;
+        }
+      }
 
       tr.innerHTML = `
-        <td>${formatDateTime(r.timestamp)}</td>
-        <td>${r.skipped ? "—" : `${formatNum(r.download_mbps)} Mbps`}</td>
-        <td>${r.skipped ? "—" : `${formatNum(r.upload_mbps)} Mbps`}</td>
-        <td>${r.skipped ? "—" : `${formatNum(r.ping_ms, 0)} ms`}</td>
+        <td>${escapeHtml(formatDateTime(r.timestamp))}</td>
+        <td>${r.skipped ? "—" : `${escapeHtml(formatNum(r.download_mbps))} Mbps`}</td>
+        <td>${r.skipped ? "—" : `${escapeHtml(formatNum(r.upload_mbps))} Mbps`}</td>
+        <td>${r.skipped ? "—" : `${escapeHtml(formatNum(r.ping_ms, 0))} ms`}</td>
         <td>${connBadgeHtml(r.connection_type)}</td>
         <td>${statusBadge}</td>
       `;
       tbody.appendChild(tr);
     });
+  }
+
+  function formatShortHour(hour24) {
+    const h = ((hour24 % 24) + 24) % 24;
+    if (h === 0) return "12a";
+    if (h < 12) return `${h}a`;
+    if (h === 12) return "12p";
+    return `${h - 12}p`;
+  }
+
+  function renderHourlyProfile(summary, config) {
+    const section = $("hourly-profile-section");
+    const container = $("hourly-bars");
+    const buckets = (summary && summary.hourly_breakdown) || [];
+    if (!buckets.length) {
+      section.classList.add("hidden");
+      container.innerHTML = "";
+      return;
+    }
+
+    section.classList.remove("hidden");
+    const offsetHours = -Math.round(new Date().getTimezoneOffset() / 60);
+    const localBuckets = buckets
+      .map((b) => ({
+        localHour: (((Number(b.hour) + offsetHours) % 24) + 24) % 24,
+        avgDown: Number(b.avg_download_mbps || 0),
+        count: Number(b.count || 0),
+      }))
+      .sort((a, b) => a.localHour - b.localHour);
+
+    const planDown = Number(config.plan_download_mbps || 0);
+    const thresholdPct = Number(config.threshold_percent || 80);
+    const thresholdMbps = planDown > 0 ? planDown * (thresholdPct / 100) : 0;
+    const maxVal = Math.max(...localBuckets.map((b) => b.avgDown), planDown, 10);
+
+    container.innerHTML = localBuckets
+      .map((b) => {
+        const pctHeight = Math.max(8, Math.round((b.avgDown / maxVal) * 100));
+        let cls = "";
+        if (thresholdMbps > 0) {
+          cls = b.avgDown >= thresholdMbps ? "is-healthy" : "is-low";
+        }
+        const title = `${formatShortHour(b.localHour)}: ${formatNum(b.avgDown)} Mbps avg (${b.count} tests)`;
+        return (
+          `<div class="hourly-bar-col" title="${escapeHtml(title)}">` +
+          `<span class="hourly-bar-speed">${escapeHtml(formatNum(b.avgDown, 0))}</span>` +
+          `<div class="hourly-bar-track"><div class="hourly-bar-fill ${cls}" style="height:${pctHeight}%"></div></div>` +
+          `<span class="hourly-bar-label">${escapeHtml(formatShortHour(b.localHour))}</span>` +
+          `</div>`
+        );
+      })
+      .join("");
   }
 
   function renderChart(results, config) {
@@ -427,13 +530,13 @@
     for (let i = 0; i <= ticks; i++) {
       const val = (yMax / ticks) * i;
       const y = yFor(val);
-      parts.push(`<line x1="${pad.left}" y1="${y}" x2="${width - pad.right}" y2="${y}" stroke="#e8edf5" stroke-width="1" />`);
+      parts.push(`<line x1="${pad.left}" y1="${y}" x2="${width - pad.right}" y2="${y}" stroke="var(--chart-grid)" stroke-width="1" />`);
       parts.push(
-        `<text x="${pad.left - 8}" y="${y + 4}" text-anchor="end" font-size="11" fill="#64748b">${Math.round(val)}</text>`
+        `<text x="${pad.left - 8}" y="${y + 4}" text-anchor="end" font-size="11" fill="var(--chart-axis)">${Math.round(val)}</text>`
       );
     }
 
-    // Plan & Threshold reference lines (dashed lines behind data, labels above with white halo)
+    // Plan & Threshold reference lines (dashed lines behind data, labels above with crisp halo)
     const refLabels = [];
     if (planDown > 0) {
       const yPlan = yFor(planDown);
@@ -441,7 +544,7 @@
         `<line x1="${pad.left}" y1="${yPlan}" x2="${width - pad.right}" y2="${yPlan}" stroke="#059669" stroke-width="1.6" stroke-dasharray="6 4" />`
       );
       refLabels.push(
-        `<text x="${width - pad.right - 4}" y="${yPlan - 5}" text-anchor="end" font-size="11" font-weight="600" fill="#059669" paint-order="stroke" stroke="#ffffff" stroke-width="4" stroke-linejoin="round">Plan ${planDown} Mbps</text>`
+        `<text x="${width - pad.right - 4}" y="${yPlan - 5}" text-anchor="end" font-size="11" font-weight="600" fill="#059669" paint-order="stroke" stroke="var(--chart-halo)" stroke-width="4" stroke-linejoin="round">Plan ${planDown} Mbps</text>`
       );
 
       const yThresh = yFor(thresholdMbps);
@@ -449,7 +552,7 @@
         `<line x1="${pad.left}" y1="${yThresh}" x2="${width - pad.right}" y2="${yThresh}" stroke="#d97706" stroke-width="1.4" stroke-dasharray="4 4" />`
       );
       refLabels.push(
-        `<text x="${width - pad.right - 4}" y="${yThresh - 5}" text-anchor="end" font-size="11" font-weight="600" fill="#b45309" paint-order="stroke" stroke="#ffffff" stroke-width="4" stroke-linejoin="round">${thresholdPct}% (${thresholdMbps.toFixed(0)} Mbps)</text>`
+        `<text x="${width - pad.right - 4}" y="${yThresh - 5}" text-anchor="end" font-size="11" font-weight="600" fill="#d97706" paint-order="stroke" stroke="var(--chart-halo)" stroke-width="4" stroke-linejoin="round">${thresholdPct}% (${thresholdMbps.toFixed(0)} Mbps)</text>`
       );
     }
 
@@ -462,18 +565,18 @@
         `M ${xFor(0).toFixed(1)},${(pad.top + plotH).toFixed(1)} ` +
         completed.map((r, i) => `L ${xFor(i).toFixed(1)},${yFor(r.download_mbps).toFixed(1)}`).join(" ") +
         ` L ${xFor(completed.length - 1).toFixed(1)},${(pad.top + plotH).toFixed(1)} Z`;
-      parts.push(`<path d="${areaPath}" fill="rgba(37, 99, 235, 0.08)" />`);
+      parts.push(`<path d="${areaPath}" fill="rgba(37, 99, 235, 0.1)" />`);
       parts.push(`<polyline fill="none" stroke="#0ea5e9" stroke-width="2" points="${upPoints.join(" ")}" opacity="0.8" />`);
       parts.push(`<polyline fill="none" stroke="#2563eb" stroke-width="2.5" points="${downPoints.join(" ")}" />`);
     }
 
     // X-axis first/last date labels
     parts.push(
-      `<text x="${pad.left}" y="${height - 10}" font-size="11" fill="#64748b">${formatDateTime(completed[0].timestamp)}</text>`
+      `<text x="${pad.left}" y="${height - 10}" font-size="11" fill="var(--chart-axis)">${escapeHtml(formatDateTime(completed[0].timestamp))}</text>`
     );
     if (completed.length > 1) {
       parts.push(
-        `<text x="${width - pad.right}" y="${height - 10}" text-anchor="end" font-size="11" fill="#64748b">${formatDateTime(completed[completed.length - 1].timestamp)}</text>`
+        `<text x="${width - pad.right}" y="${height - 10}" text-anchor="end" font-size="11" fill="var(--chart-axis)">${escapeHtml(formatDateTime(completed[completed.length - 1].timestamp))}</text>`
       );
     }
 
@@ -489,12 +592,12 @@
         );
       } else {
         parts.push(
-          `<circle class="chart-point" data-idx="${i}" cx="${cx}" cy="${cy}" r="${completed.length > 30 ? 3.5 : 5}" fill="#2563eb" stroke="#ffffff" stroke-width="1.5" style="cursor:pointer" />`
+          `<circle class="chart-point" data-idx="${i}" cx="${cx}" cy="${cy}" r="${completed.length > 30 ? 3.5 : 5}" fill="#2563eb" stroke="var(--chart-halo)" stroke-width="1.5" style="cursor:pointer" />`
         );
       }
     });
 
-    // Draw plan & threshold text labels on top with crisp white halo
+    // Draw plan & threshold text labels on top with crisp halo
     parts.push(...refLabels);
 
     svg.innerHTML = parts.join("");
@@ -504,10 +607,11 @@
       dot.addEventListener("mouseenter", (evt) => {
         const idx = Number(dot.dataset.idx);
         const item = completed[idx];
+        const jitterBit = item.jitter_ms > 0 ? ` (jitter ${formatNum(item.jitter_ms, 0)} ms)` : "";
         tooltip.innerHTML =
-          `<strong>${formatDateTime(item.timestamp)}</strong><br/>` +
-          `Down: ${formatNum(item.download_mbps)} Mbps • Up: ${formatNum(item.upload_mbps)} Mbps<br/>` +
-          `Ping: ${formatNum(item.ping_ms, 0)} ms • ${item.connection_type || "unknown"}`;
+          `<strong>${escapeHtml(formatDateTime(item.timestamp))}</strong><br/>` +
+          `Down: ${escapeHtml(formatNum(item.download_mbps))} Mbps • Up: ${escapeHtml(formatNum(item.upload_mbps))} Mbps<br/>` +
+          `Ping: ${escapeHtml(formatNum(item.ping_ms, 0))} ms${escapeHtml(jitterBit)} • ${escapeHtml(item.connection_type || "unknown")}`;
         tooltip.classList.remove("hidden");
         const rect = $("chart-container").getBoundingClientRect();
         const x = Math.min(rect.width - 210, Math.max(8, evt.clientX - rect.left + 12));
@@ -521,11 +625,17 @@
     });
   }
 
+  function historyUrlForRange(range) {
+    if (range === "all") return "/api/history?limit=500";
+    const days = Number(range || 14);
+    return `/api/history?days=${days}&limit=500`;
+  }
+
   async function refreshAll() {
     try {
       const [statusData, historyData, weeklyData] = await Promise.all([
         apiRequest("/api/status"),
-        apiRequest("/api/history?limit=250"),
+        apiRequest(historyUrlForRange(state.chartRange)),
         apiRequest("/api/report/weekly"),
       ]);
       state.status = statusData;
@@ -537,6 +647,7 @@
       renderDashboard(statusData);
       renderRecentTests(state.history);
       renderChart(state.history, statusData.config);
+      renderHourlyProfile(statusData.summary_14d, statusData.config);
       $("weekly-report-text").textContent = weeklyData.text || "No report available yet.";
     } catch (err) {
       showToast(`Could not load NetUpgrader data: ${err.message}`, "error");
@@ -600,8 +711,10 @@
       country: $("cfg-country").value,
       customer_name: $("cfg-customer-name").value.trim(),
       account_number: $("cfg-account-number").value.trim(),
+      skip_on_vpn: $("cfg-skip-on-vpn").checked,
       confirm_before_send: $("cfg-confirm-before-send").checked,
       weekly_report_email: $("cfg-weekly-report-email").checked,
+      preferred_engine: $("cfg-preferred-engine").value,
       evaluation_days: Number($("cfg-eval-days").value || 14),
       min_tests: Number($("cfg-min-tests").value || 200),
       threshold_percent: Number($("cfg-threshold-pct").value || 80),
@@ -723,10 +836,78 @@
       const checkbox = $("modal-confirm-checkbox");
       checkbox.checked = false;
       updateModalSendButton();
+      updateMailtoLink();
 
       $("complaint-modal").classList.remove("hidden");
     } catch (err) {
       showToast(`Could not prepare complaint draft: ${err.message}`, "error");
+    }
+  }
+
+  function updateMailtoLink() {
+    const link = $("mailto-complaint-btn");
+    if (!link) return;
+    const to = encodeURIComponent($("modal-to-email").value.trim());
+    const subject = encodeURIComponent($("modal-subject").value.trim());
+    const body = encodeURIComponent($("modal-body-text").value);
+    link.href = `mailto:${to}?subject=${subject}&body=${body}`;
+  }
+
+  async function handleCopyComplaint() {
+    const text = [
+      `To: ${$("modal-to-email").value.trim()}`,
+      `Subject: ${$("modal-subject").value.trim()}`,
+      "",
+      $("modal-body-text").value,
+    ].join("\n");
+    try {
+      await navigator.clipboard.writeText(text);
+      showToast("Complaint email copied to clipboard! Attach the exported CSV when sending.", "success");
+    } catch (_err) {
+      showToast("Could not access clipboard automatically — please copy from the text box.", "info");
+    }
+  }
+
+  async function handleDismissComplaint() {
+    try {
+      await apiRequest("/api/complaint/dismiss", { method: "POST", body: JSON.stringify({}) });
+      showToast("Complaint notification dismissed.", "info");
+      await refreshAll();
+    } catch (err) {
+      showToast(`Could not dismiss notification: ${err.message}`, "error");
+    }
+  }
+
+  async function handleTestEmail() {
+    const btn = $("test-email-btn");
+    btn.disabled = true;
+    btn.textContent = "Sending…";
+    const emailPayload = {
+      enabled: true,
+      smtp_host: $("cfg-smtp-host").value.trim(),
+      smtp_port: Number($("cfg-smtp-port").value || 587),
+      use_tls: $("cfg-smtp-tls").checked,
+      use_ssl: $("cfg-smtp-ssl").checked,
+      username: $("cfg-email-username").value.trim(),
+      from_address: $("cfg-email-from").value.trim() || $("cfg-email-username").value.trim(),
+    };
+    const typedPw = $("cfg-email-password").value;
+    if (typedPw) {
+      emailPayload.password = typedPw;
+    } else if (state.hasPassword) {
+      emailPayload.password = "***";
+    }
+    try {
+      const res = await apiRequest("/api/email/test", {
+        method: "POST",
+        body: JSON.stringify({ email: emailPayload }),
+      });
+      showToast(`Test email sent to ${res.to}!`, "success");
+    } catch (err) {
+      showToast(`SMTP test failed: ${err.message}`, "error");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Send Test Email";
     }
   }
 
@@ -768,6 +949,12 @@
   }
 
   function bindEvents() {
+    $("theme-toggle-btn").addEventListener("click", () => {
+      const order = ["auto", "light", "dark"];
+      const next = order[(order.indexOf(state.theme) + 1) % order.length];
+      applyTheme(next);
+    });
+
     $("toggle-settings-btn").addEventListener("click", () => {
       state.settingsOpen = !state.settingsOpen;
       if (state.status) renderDashboard(state.status);
@@ -782,6 +969,27 @@
     $("run-test-btn").addEventListener("click", handleRunTest);
     $("toggle-schedule-btn").addEventListener("click", handleToggleSchedule);
     $("send-weekly-email-btn").addEventListener("click", handleSendWeeklyEmail);
+    $("test-email-btn").addEventListener("click", handleTestEmail);
+    $("banner-dismiss-complaint-btn").addEventListener("click", handleDismissComplaint);
+
+    document.querySelectorAll(".range-btn").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        state.chartRange = btn.dataset.range || "14";
+        document.querySelectorAll(".range-btn").forEach((b) => {
+          b.classList.toggle("active", b === btn);
+        });
+        try {
+          const historyData = await apiRequest(historyUrlForRange(state.chartRange));
+          state.history = historyData.results || [];
+          renderRecentTests(state.history);
+          if (state.status) {
+            renderChart(state.history, state.status.config);
+          }
+        } catch (err) {
+          showToast(`Could not load chart range: ${err.message}`, "error");
+        }
+      });
+    });
 
     // Auto-fill support email when picking or correcting a known ISP from directory
     $("cfg-provider-name").addEventListener("change", () => {
@@ -830,13 +1038,23 @@
     $("close-modal-btn").addEventListener("click", closeComplaintModal);
     $("cancel-modal-btn").addEventListener("click", closeComplaintModal);
     $("modal-confirm-checkbox").addEventListener("change", updateModalSendButton);
+    $("copy-complaint-btn").addEventListener("click", handleCopyComplaint);
+    $("modal-to-email").addEventListener("input", updateMailtoLink);
+    $("modal-subject").addEventListener("input", updateMailtoLink);
+    $("modal-body-text").addEventListener("input", updateMailtoLink);
     $("confirm-send-complaint-btn").addEventListener("click", handleSendComplaint);
     $("complaint-modal").addEventListener("click", (evt) => {
       if (evt.target === $("complaint-modal")) closeComplaintModal();
     });
+    document.addEventListener("keydown", (evt) => {
+      if (evt.key === "Escape" && !$("complaint-modal").classList.contains("hidden")) {
+        closeComplaintModal();
+      }
+    });
   }
 
   document.addEventListener("DOMContentLoaded", () => {
+    initTheme();
     bindEvents();
     refreshAll();
   });

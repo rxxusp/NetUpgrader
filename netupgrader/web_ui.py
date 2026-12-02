@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import threading
 import webbrowser
@@ -12,16 +13,19 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
+from netupgrader import __version__
 from netupgrader.analyzer import AnalysisSummary, analyze_results
 from netupgrader.config import (
     ISP_DIRECTORY,
     Config,
     EmailConfig,
+    get_data_dir,
     load_config,
     save_config,
 )
 from netupgrader.isp import ISPDetectionError, detect_isp
 from netupgrader.mailer import SMTP_PRESETS, MailerError, send_complaint, send_email
+from netupgrader.network import detect_connection_type
 from netupgrader.reporter import (
     ComplaintDraft,
     build_complaint_draft,
@@ -37,6 +41,7 @@ from netupgrader.scheduler import (
 from netupgrader.speedtest_runner import SpeedTestResult, run_speedtest
 from netupgrader.storage import (
     append_result,
+    clear_pending_complaint,
     export_spreadsheet,
     load_pending_complaint,
     load_results,
@@ -172,9 +177,17 @@ def _merge_config_payload(existing: Config, payload: dict[str, Any]) -> Config:
             payload["busy_threshold_mbps"], "busy_threshold_mbps", minimum=0.0
         )
 
-    for bool_key in ("confirm_before_send", "weekly_report_email", "setup_complete"):
+    for bool_key in ("confirm_before_send", "weekly_report_email", "setup_complete", "skip_on_vpn"):
         if bool_key in payload and payload[bool_key] is not None:
             merged[bool_key] = bool(payload[bool_key])
+
+    if "preferred_engine" in payload and payload["preferred_engine"] is not None:
+        eng = str(payload["preferred_engine"]).strip().lower()
+        if eng == "speedtest-cli":
+            eng = "speedtest"
+        if eng not in {"auto", "cloudflare", "speedtest"}:
+            raise ValueError("preferred_engine must be 'auto', 'cloudflare', or 'speedtest'.")
+        merged["preferred_engine"] = eng
 
     if "email" in payload and isinstance(payload["email"], dict):
         incoming_email = payload["email"]
@@ -245,11 +258,28 @@ class NetUpgraderRequestHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-cache")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
         if extra_headers:
             for key, val in extra_headers.items():
                 self.send_header(key, val)
         self.end_headers()
         self.wfile.write(body)
+
+    def _is_same_origin(self) -> bool:
+        sec_fetch = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
+        if sec_fetch == "cross-site":
+            return False
+        origin = (self.headers.get("Origin") or "").strip()
+        if not origin:
+            return True
+        origin_host = (urlparse(origin).hostname or "").lower()
+        if origin_host in {"127.0.0.1", "localhost", "::1"}:
+            return True
+        host_header = (self.headers.get("Host") or "").strip()
+        req_host = (urlparse(f"http://{host_header}").hostname or "").lower() if host_header else ""
+        return bool(req_host and origin_host == req_host)
 
     def _send_json(self, status: int, payload: Any) -> None:
         raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -301,6 +331,8 @@ class NetUpgraderRequestHandler(BaseHTTPRequestHandler):
         try:
             if path == "/api/status":
                 self._handle_status()
+            elif path == "/api/diagnostics":
+                self._handle_diagnostics()
             elif path == "/api/detect-isp":
                 self._handle_detect_isp()
             elif path == "/api/history":
@@ -315,6 +347,10 @@ class NetUpgraderRequestHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
 
     def do_POST(self) -> None:  # noqa: N802
+        if not self._is_same_origin():
+            self._send_json(HTTPStatus.FORBIDDEN, {"error": "Cross-origin POST request blocked."})
+            return
+
         parsed = urlparse(self.path)
         path = parsed.path
 
@@ -323,12 +359,16 @@ class NetUpgraderRequestHandler(BaseHTTPRequestHandler):
                 self._handle_save_config()
             elif path == "/api/test":
                 self._handle_run_test()
+            elif path == "/api/email/test":
+                self._handle_email_test()
             elif path == "/api/report/weekly/email":
                 self._handle_send_weekly_report_email()
             elif path == "/api/complaint/draft":
                 self._handle_complaint_draft()
             elif path == "/api/complaint/send":
                 self._handle_complaint_send()
+            elif path == "/api/complaint/dismiss":
+                self._handle_complaint_dismiss()
             elif path == "/api/schedule":
                 self._handle_schedule()
             else:
@@ -363,6 +403,8 @@ class NetUpgraderRequestHandler(BaseHTTPRequestHandler):
         self._send_json(
             HTTPStatus.OK,
             {
+                "version": __version__,
+                "connection_type": detect_connection_type(),
                 "config": sanitize_config_dict(config),
                 "summary_14d": summary_14d.to_dict(),
                 "summary_7d": summary_7d.to_dict(),
@@ -372,6 +414,19 @@ class NetUpgraderRequestHandler(BaseHTTPRequestHandler):
                 "isp_directory": ISP_DIRECTORY,
                 "smtp_presets": SMTP_PRESETS,
                 "next_steps": next_steps,
+            },
+        )
+
+    def _handle_diagnostics(self) -> None:
+        all_rows = load_results(data_dir=self.data_dir, include_skipped=True)
+        self._send_json(
+            HTTPStatus.OK,
+            {
+                "version": __version__,
+                "data_dir": str(get_data_dir(self.data_dir)),
+                "connection_type": detect_connection_type(),
+                "speedtest_cli_installed": importlib.util.find_spec("speedtest") is not None,
+                "history_count": len(all_rows),
             },
         )
 
@@ -402,7 +457,14 @@ class NetUpgraderRequestHandler(BaseHTTPRequestHandler):
         config = load_config(data_dir=self.data_dir)
 
         try:
-            result = run_speedtest(config=config, check_busy=check_busy)
+            if "preferred_engine" in payload and payload["preferred_engine"] is not None:
+                result = run_speedtest(
+                    config=config,
+                    check_busy=check_busy,
+                    preferred_engine=str(payload["preferred_engine"]),
+                )
+            else:
+                result = run_speedtest(config=config, check_busy=check_busy)
         except Exception as exc:
             self._send_json(HTTPStatus.BAD_GATEWAY, {"error": f"Speed test failed: {exc}"})
             return
@@ -421,6 +483,9 @@ class NetUpgraderRequestHandler(BaseHTTPRequestHandler):
             draft = build_complaint_draft(summary_14d, config, attachment_path=csv_path)
             pending = draft.to_dict()
             save_pending_complaint(pending, data_dir=self.data_dir)
+        elif not result.skipped and not summary_14d.should_complain and summary_14d.total_tests >= config.min_tests:
+            clear_pending_complaint(data_dir=self.data_dir)
+            pending = None
 
         self._send_json(
             HTTPStatus.OK,
@@ -430,6 +495,42 @@ class NetUpgraderRequestHandler(BaseHTTPRequestHandler):
                 "pending_complaint": pending,
             },
         )
+
+    def _handle_email_test(self) -> None:
+        payload = self._read_json_body(required=False)
+        existing = load_config(data_dir=self.data_dir)
+        email_payload = payload.get("email") if isinstance(payload.get("email"), dict) else payload
+        merged = _merge_config_payload(existing, {"email": email_payload}) if email_payload else existing
+        to_email = str(
+            payload.get("to_email")
+            or merged.email.from_address
+            or merged.email.username
+            or ""
+        ).strip()
+        if not to_email:
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"error": "Enter your email/username or from address first."},
+            )
+            return
+        try:
+            send_email(
+                merged.email,
+                to_address=to_email,
+                subject="NetUpgrader SMTP Test",
+                body_text=(
+                    "Your NetUpgrader email settings are working!\n\n"
+                    "Weekly speed reports and confirmed ISP complaints can now be delivered from this address."
+                ),
+            )
+        except MailerError as exc:
+            self._send_json(HTTPStatus.BAD_GATEWAY, {"error": str(exc)})
+            return
+        self._send_json(HTTPStatus.OK, {"ok": True, "to": to_email})
+
+    def _handle_complaint_dismiss(self) -> None:
+        clear_pending_complaint(data_dir=self.data_dir)
+        self._send_json(HTTPStatus.OK, {"ok": True})
 
     def _handle_history(self, query: dict[str, list[str]]) -> None:
         days: int | None = None
@@ -665,7 +766,13 @@ def run_ui(
     data_dir: Path | None = None,
 ) -> None:
     """Run the local NetUpgrader Web UI until interrupted."""
-    server = create_server(host=host, port=port, data_dir=data_dir)
+    try:
+        server = create_server(host=host, port=port, data_dir=data_dir)
+    except OSError:
+        if port != 8765:
+            raise
+        server = create_server(host=host, port=0, data_dir=data_dir)
+        print(f"Port {port} is busy; using available port {server.server_address[1]} instead.")
     actual_host, actual_port = server.server_address[:2]
     url = f"http://{actual_host}:{actual_port}"
     print(f"NetUpgrader Web UI running at {url}")

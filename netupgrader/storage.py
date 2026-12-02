@@ -25,6 +25,8 @@ CSV_FIELDS = [
     "skip_reason",
     "busy_mbps",
     "engine",
+    "jitter_ms",
+    "error",
 ]
 
 _SPREADSHEET_HEADERS = [
@@ -38,11 +40,14 @@ _SPREADSHEET_HEADERS = [
     "Skip Reason",
     "Background Traffic (Mbps)",
     "Test Engine",
+    "Jitter (ms)",
+    "Error",
 ]
 
 _CONNECTION_LABELS = {
     "wired": "Wired",
     "wifi": "Wi-Fi",
+    "vpn": "VPN",
     "unknown": "Unknown",
 }
 
@@ -93,15 +98,49 @@ def _parse_iso_timestamp(ts: str) -> datetime | None:
     return dt.astimezone(timezone.utc)
 
 
+def _rewrite_history_atomic(path: Path, results: list[SpeedTestResult]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=".history-", suffix=".tmp", dir=str(path.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as handle:
+            writer = csv.DictWriter(handle, fieldnames=CSV_FIELDS, extrasaction="ignore")
+            writer.writeheader()
+            for item in results:
+                writer.writerow(item.to_dict())
+        os.replace(tmp_path, path)
+    except Exception:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
 def append_result(result: SpeedTestResult, data_dir: Path | None = None) -> Path:
-    """Append a :class:`SpeedTestResult` row to ``history.csv``."""
+    """Append a :class:`SpeedTestResult` row to ``history.csv``, migrating older schemas."""
     path = get_history_path(data_dir)
     path.parent.mkdir(parents=True, exist_ok=True)
-    write_header = not path.is_file() or path.stat().st_size == 0
+    file_nonempty = path.is_file() and path.stat().st_size > 0
+
+    if file_nonempty:
+        existing_header: list[str] = []
+        with path.open("r", encoding="utf-8", newline="") as handle:
+            reader = csv.reader(handle)
+            try:
+                existing_header = next(reader)
+            except StopIteration:
+                existing_header = []
+        if existing_header != CSV_FIELDS:
+            existing_rows = load_results(data_dir=data_dir, include_skipped=True)
+            existing_rows.append(result)
+            _rewrite_history_atomic(path, existing_rows)
+            return path
+
     row = result.to_dict()
     with path.open("a", encoding="utf-8", newline="") as handle:
         writer = csv.DictWriter(handle, fieldnames=CSV_FIELDS, extrasaction="ignore")
-        if write_header:
+        if not file_nonempty:
             writer.writeheader()
         writer.writerow(row)
     return path
@@ -172,6 +211,8 @@ def export_spreadsheet(
                     item.skip_reason,
                     f"{item.busy_mbps:.2f}",
                     item.engine,
+                    f"{item.jitter_ms:.2f}",
+                    item.error,
                 ]
             )
     return out_path

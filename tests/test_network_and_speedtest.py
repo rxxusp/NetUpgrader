@@ -86,6 +86,26 @@ class TestNetworkDetection(unittest.TestCase):
                 self.assertEqual(network.detect_connection_type(), "wifi")
             with mock.patch.object(network, "_run_cmd", return_value=wired_json):
                 self.assertEqual(network.detect_connection_type(), "wired")
+            vpn_json = '{"Name":"wg0","InterfaceDescription":"WireGuard Tunnel","MediaType":"802.3","PhysicalMediaType":"Unspecified"}'
+            with mock.patch.object(network, "_run_cmd", return_value=vpn_json):
+                self.assertEqual(network.detect_connection_type(), "vpn")
+
+    def test_vpn_detection_macos_and_linux(self) -> None:
+        with mock.patch.object(network.sys, "platform", "darwin"):
+            with mock.patch.object(network, "_run_cmd", return_value="   route to: default\n  interface: utun4\n"):
+                self.assertEqual(network.detect_connection_type(), "vpn")
+        # Ensure "Thunderbolt Ethernet" does NOT false-match "tun"
+        self.assertEqual(network._classify_label("Thunderbolt Ethernet"), "wired")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            sys_net = Path(tmp)
+            (sys_net / "wg0").mkdir(parents=True)
+            with mock.patch.object(
+                network,
+                "_run_cmd",
+                return_value="1.1.1.1 via 10.0.0.1 dev wg0 src 10.0.0.2",
+            ):
+                self.assertEqual(network._detect_linux_connection_type(sys_net), "vpn")
 
     def test_detect_connection_type_never_crashes(self) -> None:
         with mock.patch.object(network.sys, "platform", "darwin"):
@@ -242,8 +262,72 @@ class TestSpeedTestRunner(unittest.TestCase):
         self.assertEqual(res.server_name, "Cloudflare (ORD)")
         self.assertEqual(res.connection_type, "wifi")
         self.assertAlmostEqual(res.ping_ms, 20.0, places=1)
+        self.assertAlmostEqual(res.jitter_ms, 10.0, places=1)
         self.assertAlmostEqual(res.download_mbps, 80.0, places=1)
         self.assertAlmostEqual(res.upload_mbps, 100.0, places=1)
+
+    def test_run_speedtest_skips_when_vpn_active_and_runs_when_forced(self) -> None:
+        cfg = Config(skip_on_vpn=True)
+        with (
+            mock.patch("netupgrader.speedtest_runner.detect_connection_type", return_value="vpn"),
+            mock.patch("netupgrader.speedtest_runner.is_network_busy") as mock_busy,
+        ):
+            res = run_speedtest(config=cfg, check_busy=True)
+        mock_busy.assert_not_called()
+        self.assertTrue(res.skipped)
+        self.assertEqual(res.skip_reason, "vpn_active")
+        self.assertEqual(res.connection_type, "vpn")
+
+        with (
+            mock.patch("netupgrader.speedtest_runner.detect_connection_type", return_value="vpn"),
+            mock.patch(
+                "netupgrader.speedtest_runner._run_cloudflare_speedtest",
+                return_value=(310.0, 45.0, 12.0, 1.5, "Cloudflare (ORD)", "cloudflare"),
+            ),
+        ):
+            forced = run_speedtest(config=cfg, check_busy=False, preferred_engine="cloudflare")
+        self.assertFalse(forced.skipped)
+        self.assertEqual(forced.download_mbps, 310.0)
+        self.assertEqual(forced.jitter_ms, 1.5)
+
+    def test_cloudflare_adaptive_burst_for_high_speed_lines(self) -> None:
+        from netupgrader.speedtest_runner import _run_cloudflare_speedtest
+
+        def fake_urlopen(req: object, timeout: float = 20.0) -> _FakeStreamResponse:
+            url = getattr(req, "full_url", "")
+            headers = {"cf-ray": "8a1b2c3d-ORD"}
+            if "bytes=0" in url:
+                return _FakeStreamResponse(b"", headers=headers)
+            if "bytes=15000000" in url:
+                return _FakeStreamResponse(b"x" * 15_000_000, headers=headers)
+            if "__down" in url:
+                return _FakeStreamResponse(b"x" * 10_000_000, headers=headers)
+            return _FakeStreamResponse(b"ok", headers=headers)
+
+        # 3 pings (10ms, 15ms, 11ms -> median 11ms, jitter mean(|5|,|-4|)=4.5ms)
+        # initial DL 10MB in 0.2s (400 Mbps -> triggers 3x15MB burst in 0.4s -> 900 Mbps)
+        # initial UL 5MB in 0.1s (400 Mbps -> triggers 2x8MB burst in 0.2s -> 640 Mbps)
+        times = [
+            1.000, 1.010,
+            1.100, 1.115,
+            1.200, 1.211,
+            2.000, 2.200,
+            2.300, 2.700,
+            3.000, 3.100,
+            3.200, 3.400,
+        ]
+        with (
+            mock.patch("urllib.request.urlopen", side_effect=fake_urlopen),
+            mock.patch("netupgrader.speedtest_runner.time.perf_counter", side_effect=times),
+        ):
+            dl, ul, ping, jitter, server, engine = _run_cloudflare_speedtest(adaptive=True)
+
+        self.assertEqual(engine, "cloudflare")
+        self.assertEqual(server, "Cloudflare (ORD)")
+        self.assertAlmostEqual(ping, 11.0, places=1)
+        self.assertAlmostEqual(jitter, 4.5, places=1)
+        self.assertAlmostEqual(dl, 900.0, places=1)
+        self.assertAlmostEqual(ul, 640.0, places=1)
 
 
 if __name__ == "__main__":

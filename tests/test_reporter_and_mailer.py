@@ -130,6 +130,15 @@ class TestReporter(unittest.TestCase):
         other_steps = get_next_steps("ZZ", "")
         self.assertTrue(any("regulator" in s.lower() for s in other_steps))
 
+        de_steps = get_next_steps("DE", "")
+        self.assertTrue(any("bundesnetzagentur" in s.lower() for s in de_steps))
+        fr_steps = get_next_steps("FR", "")
+        self.assertTrue(any("arcep" in s.lower() for s in fr_steps))
+        nl_steps = get_next_steps("NL", "")
+        self.assertTrue(any("consuwijzer" in s.lower() for s in nl_steps))
+        au_steps = get_next_steps("AU", "")
+        self.assertTrue(any("tio.com.au" in s.lower() for s in au_steps))
+
     def test_build_complaint_draft_contains_key_evidence(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
@@ -148,6 +157,8 @@ class TestReporter(unittest.TestCase):
             self.assertIn("netupgrader_log.csv", draft.body)
             self.assertIn("Alex Rivera", draft.body)
             self.assertIn("ACCT-998877", draft.body)
+            self.assertIn("10th-Percentile", draft.body)
+            self.assertIn("Plan Consistency", draft.body)
             self.assertEqual(draft.summary["total_tests"], 210)
 
     def test_weekly_report_text_healthy_and_underperforming(self) -> None:

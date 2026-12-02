@@ -13,6 +13,23 @@ from pathlib import Path
 
 _WIFI_KEYWORDS = ("wi-fi", "wifi", "airport", "wireless", "wlan", "802.11")
 _WIRED_KEYWORDS = ("ethernet", "thunderbolt", "lan", "usb", "dock", "802.3", "wired")
+_VPN_KEYWORDS = (
+    "vpn",
+    "wireguard",
+    "tailscale",
+    "wintun",
+    "tap-windows",
+    "nordlynx",
+    "zerotier",
+    "anyconnect",
+    "openvpn",
+    "ipsec",
+    "protonvpn",
+    "mullvad",
+    "tunnel",
+)
+_VPN_WORD_RE = re.compile(r"(?<![a-z0-9])(tun|tap|ppp)(?![a-z0-9])")
+_VPN_IFACE_PREFIXES = ("utun", "tun", "tap", "wg", "ppp", "ipsec", "tailscale", "nordlynx", "zt", "proton")
 
 
 def _run_cmd(args: list[str], timeout: float = 4.0) -> str | None:
@@ -33,6 +50,8 @@ def _run_cmd(args: list[str], timeout: float = 4.0) -> str | None:
 
 def _classify_label(label: str) -> str:
     lowered = label.lower()
+    if any(k in lowered for k in _VPN_KEYWORDS) or _VPN_WORD_RE.search(lowered):
+        return "vpn"
     if any(k in lowered for k in _WIFI_KEYWORDS):
         return "wifi"
     if any(k in lowered for k in _WIRED_KEYWORDS):
@@ -67,6 +86,8 @@ def _detect_macos_connection_type() -> str:
     iface = _parse_default_route_macos(route_out)
     if not iface:
         return "unknown"
+    if iface.lower().startswith(_VPN_IFACE_PREFIXES):
+        return "vpn"
 
     ports_out = _run_cmd(["networksetup", "-listallhardwareports"])
     if ports_out:
@@ -97,6 +118,9 @@ def _detect_linux_connection_type(sys_net_root: Path = Path("/sys/class/net")) -
         return "unknown"
 
     iface_dir = sys_net_root / iface
+    lowered = iface.lower()
+    if lowered.startswith(_VPN_IFACE_PREFIXES) or (iface_dir / "tun_flags").exists():
+        return "vpn"
     if (iface_dir / "wireless").exists() or (iface_dir / "phy80211").exists():
         return "wifi"
 
@@ -109,7 +133,6 @@ def _detect_linux_connection_type(sys_net_root: Path = Path("/sys/class/net")) -
         except OSError:
             pass
 
-    lowered = iface.lower()
     if lowered.startswith(("wl", "wlan", "wifi", "ath", "ra")):
         return "wifi"
     if lowered.startswith(("eth", "enp", "eno", "ens", "enx", "em")):
@@ -118,7 +141,10 @@ def _detect_linux_connection_type(sys_net_root: Path = Path("/sys/class/net")) -
     type_path = iface_dir / "type"
     if type_path.is_file():
         try:
-            if type_path.read_text(encoding="utf-8", errors="ignore").strip() == "1":
+            iface_type = type_path.read_text(encoding="utf-8", errors="ignore").strip()
+            if iface_type == "65534":
+                return "vpn"
+            if iface_type == "1":
                 return "wired"
         except OSError:
             pass
@@ -164,7 +190,7 @@ def _detect_windows_connection_type() -> str:
 
 
 def detect_connection_type() -> str:
-    """Detect active default-route connection type: ``"wired"``, ``"wifi"``, or ``"unknown"``."""
+    """Detect active default-route connection type: ``"wired"``, ``"wifi"``, ``"vpn"``, or ``"unknown"``."""
     try:
         if sys.platform == "darwin":
             return _detect_macos_connection_type()

@@ -67,7 +67,7 @@ class _FakeHTTPResponse:
 
 class TestConfigAndDirectory(unittest.TestCase):
     def test_version_defined(self) -> None:
-        self.assertEqual(netupgrader.__version__, "0.1.0")
+        self.assertEqual(netupgrader.__version__, "0.2.0")
 
     def test_isp_directory_schema_and_size(self) -> None:
         self.assertGreaterEqual(len(ISP_DIRECTORY), 18)
@@ -105,6 +105,13 @@ class TestConfigAndDirectory(unittest.TestCase):
         # Word-boundary protection: "subtle" must NOT match "bt"
         self.assertIsNone(find_isp_entry("Subtle Fiber Networks"))
         self.assertIsNone(find_isp_entry(""))
+
+        # New v0.2.0 directory entries & word-boundary check for Free (Iliad)
+        self.assertEqual(find_isp_entry("Astound Broadband")["name"], "Astound Broadband")
+        self.assertEqual(find_isp_entry("Telstra Internet")["name"], "Telstra")
+        self.assertEqual(find_isp_entry("Videotron Ltee")["name"], "Videotron")
+        self.assertEqual(find_isp_entry("Proxad / Freebox")["name"], "Free (Iliad)")
+        self.assertIsNone(find_isp_entry("Toll Free Fiber"))
 
     def test_get_data_dir_precedence(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -169,6 +176,8 @@ class TestConfigAndDirectory(unittest.TestCase):
                 "provider_name": "Starlink",
                 "plan_download_mbps": "150",
                 "confirm_before_send": "false",
+                "skip_on_vpn": "false",
+                "preferred_engine": "cloudflare",
                 "unknown_future_field": 999,
                 "email": {"enabled": "true", "smtp_port": "465", "use_ssl": True},
             }
@@ -176,9 +185,12 @@ class TestConfigAndDirectory(unittest.TestCase):
         self.assertEqual(cfg.provider_name, "Starlink")
         self.assertEqual(cfg.plan_download_mbps, 150.0)
         self.assertFalse(cfg.confirm_before_send)
+        self.assertFalse(cfg.skip_on_vpn)
+        self.assertEqual(cfg.preferred_engine, "cloudflare")
         self.assertTrue(cfg.email.enabled)
         self.assertEqual(cfg.email.smtp_port, 465)
         self.assertTrue(cfg.email.use_ssl)
+        self.assertEqual(Config.from_dict({"preferred_engine": "invalid"}).preferred_engine, "auto")
 
 
 class TestISPDetection(unittest.TestCase):

@@ -28,6 +28,7 @@
       <div class="topbar-actions">
         <span id="global-status-pill" class="pill pill-neutral">Loading…</span>
         <span id="schedule-badge" class="pill pill-muted" title="Background hourly speed checks">Hourly Checks: Off</span>
+        <button type="button" id="theme-toggle-btn" class="btn btn-secondary btn-sm" title="Switch color theme">Theme: Auto</button>
         <button type="button" id="toggle-settings-btn" class="btn btn-secondary">Settings</button>
       </div>
     </header>
@@ -41,9 +42,14 @@
         <strong>Your speeds have been consistently below your plan.</strong>
         <span id="complaint-banner-detail">A polite complaint draft with your speed log is ready for your review. Nothing has been sent yet.</span>
       </div>
-      <button type="button" id="banner-review-complaint-btn" class="btn btn-warning">
-        Review &amp; Confirm Complaint
-      </button>
+      <div class="banner-actions">
+        <button type="button" id="banner-dismiss-complaint-btn" class="btn btn-ghost btn-sm">
+          Dismiss
+        </button>
+        <button type="button" id="banner-review-complaint-btn" class="btn btn-warning">
+          Review &amp; Confirm Complaint
+        </button>
+      </div>
     </section>
 
     <!-- 1. Setup / Settings Card -->
@@ -91,6 +97,9 @@
                 <option value="US">United States</option>
                 <option value="CA">Canada</option>
                 <option value="UK">United Kingdom</option>
+                <option value="DE">Germany</option>
+                <option value="FR">France</option>
+                <option value="NL">Netherlands</option>
                 <option value="EU">European Union</option>
                 <option value="AU">Australia</option>
                 <option value="OTHER">Other</option>
@@ -121,6 +130,14 @@
         <!-- Safety & Optional Email -->
         <div class="form-section">
           <h3>3. Safety &amp; Optional Email</h3>
+
+          <label class="toggle-row">
+            <input type="checkbox" id="cfg-skip-on-vpn" checked />
+            <span>
+              <strong>Skip automatic speed tests while on a VPN</strong>
+              <small class="muted block">Recommended — prevents VPN overhead from skewing your ISP measurements.</small>
+            </span>
+          </label>
 
           <label class="toggle-row">
             <input type="checkbox" id="cfg-confirm-before-send" checked />
@@ -181,12 +198,23 @@
                 <input type="checkbox" id="cfg-weekly-report-email" />
                 <span>Send weekly speed summary email</span>
               </label>
+              <button type="button" id="test-email-btn" class="btn btn-secondary btn-sm">
+                Send Test Email
+              </button>
             </div>
           </div>
 
           <details class="advanced-details">
             <summary>Advanced fairness settings (defaults work great)</summary>
             <div class="form-grid advanced-grid">
+              <label class="field">
+                <span>Speed Test Engine</span>
+                <select id="cfg-preferred-engine">
+                  <option value="auto">Auto (speedtest-cli, fallback Cloudflare)</option>
+                  <option value="cloudflare">Cloudflare (Built-in)</option>
+                  <option value="speedtest">Speedtest.net (speedtest-cli)</option>
+                </select>
+              </label>
               <label class="field">
                 <span>Evaluation Window (days)</span>
                 <input type="number" id="cfg-eval-days" min="1" max="365" value="14" />
@@ -279,11 +307,20 @@
           <h2>Speed Trend</h2>
           <p class="muted" id="chart-subtitle">Download and upload speeds over time compared to your promised plan.</p>
         </div>
-        <div class="chart-legend">
-          <span class="legend-item"><i class="dot dot-down"></i>Download</span>
-          <span class="legend-item"><i class="dot dot-up"></i>Upload</span>
-          <span class="legend-item"><i class="line-swatch line-plan"></i>Plan</span>
-          <span class="legend-item"><i class="line-swatch line-threshold"></i>Threshold</span>
+        <div class="chart-controls">
+          <div class="range-pills" role="group" aria-label="Chart time range">
+            <button type="button" class="range-btn" data-range="1">24h</button>
+            <button type="button" class="range-btn" data-range="7">7d</button>
+            <button type="button" class="range-btn active" data-range="14">14d</button>
+            <button type="button" class="range-btn" data-range="30">30d</button>
+            <button type="button" class="range-btn" data-range="all">All</button>
+          </div>
+          <div class="chart-legend">
+            <span class="legend-item"><i class="dot dot-down"></i>Download</span>
+            <span class="legend-item"><i class="dot dot-up"></i>Upload</span>
+            <span class="legend-item"><i class="line-swatch line-plan"></i>Plan</span>
+            <span class="legend-item"><i class="line-swatch line-threshold"></i>Threshold</span>
+          </div>
         </div>
       </div>
 
@@ -293,6 +330,14 @@
         </div>
         <svg id="speed-chart" class="speed-chart hidden" viewBox="0 0 820 260" role="img" aria-label="Speed history chart"></svg>
         <div id="chart-tooltip" class="chart-tooltip hidden"></div>
+      </div>
+
+      <div id="hourly-profile-section" class="hourly-profile-section hidden">
+        <div class="section-row">
+          <h3>Hourly Speed Profile <small class="muted">(Local Time)</small></h3>
+          <span class="muted small-note" id="hourly-profile-note">Average download by hour of day</span>
+        </div>
+        <div id="hourly-bars" class="hourly-bars" aria-label="Average download speed by local hour"></div>
       </div>
 
       <div class="recent-tests-section">
@@ -422,6 +467,18 @@
           <a id="modal-attachment-link" href="/api/export.csv" download="netupgrader-speed-log.csv" class="pill pill-neutral">
             netupgrader-speed-log.csv
           </a>
+        </div>
+
+        <div class="zero-smtp-actions">
+          <span class="muted small-note">No SMTP configured? Send manually using your own mail app:</span>
+          <div class="zero-smtp-buttons">
+            <button type="button" id="copy-complaint-btn" class="btn btn-secondary btn-sm">
+              Copy Email Text
+            </button>
+            <a id="mailto-complaint-btn" href="#" class="btn btn-secondary btn-sm">
+              Open in Email App
+            </a>
+          </div>
         </div>
 
         <label class="confirm-check-box">

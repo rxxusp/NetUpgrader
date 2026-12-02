@@ -56,6 +56,13 @@ class AnalysisSummary:
     should_complain: bool
     reasons: list[str]
     wifi_warning: bool
+    p10_download_mbps: float = 0.0
+    consistency_pct: float = 0.0
+    avg_jitter_ms: float = 0.0
+    vpn_skipped_tests: int = 0
+    failed_tests: int = 0
+    vpn_count: int = 0
+    peak_congestion_warning: bool = False
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -95,13 +102,27 @@ def _format_hour_label(hour: int) -> str:
 
 
 def _normalize_connection_type(conn_type: str) -> str:
-    """Normalize connection type labels into 'wired', 'wifi', or 'unknown'."""
+    """Normalize connection type labels into 'wired', 'wifi', 'vpn', or 'unknown'."""
     cleaned = (conn_type or "").strip().lower()
     if cleaned in {"wired", "ethernet", "lan"}:
         return "wired"
     if cleaned in {"wifi", "wi-fi", "wireless", "wlan"}:
         return "wifi"
+    if cleaned in {"vpn", "tunnel", "wireguard", "openvpn"}:
+        return "vpn"
     return "unknown"
+
+
+def _compute_percentile(values: list[float], pct: float) -> float:
+    """Compute a linear-interpolated percentile (0..100) for a non-empty list."""
+    ordered = sorted(values)
+    if len(ordered) == 1:
+        return ordered[0]
+    pos = (max(0.0, min(100.0, pct)) / 100.0) * (len(ordered) - 1)
+    lo = int(pos)
+    hi = min(lo + 1, len(ordered) - 1)
+    frac = pos - lo
+    return ordered[lo] + frac * (ordered[hi] - ordered[lo])
 
 
 def analyze_results(
@@ -137,11 +158,22 @@ def analyze_results(
     else:
         windowed_pairs = parsed_pairs
 
-    skipped_pairs = [(res, dt) for res, dt in windowed_pairs if res.skipped]
+    failed_pairs = [
+        (res, dt) for res, dt in windowed_pairs if res.skipped and res.skip_reason == "test_failed"
+    ]
+    skipped_pairs = [
+        (res, dt) for res, dt in windowed_pairs if res.skipped and res.skip_reason != "test_failed"
+    ]
     completed_pairs = [(res, dt) for res, dt in windowed_pairs if not res.skipped]
 
     total_tests = len(completed_pairs)
     skipped_tests = len(skipped_pairs)
+    failed_tests = len(failed_pairs)
+    vpn_skipped_tests = sum(
+        1
+        for res, _ in skipped_pairs
+        if res.skip_reason == "vpn_active" or _normalize_connection_type(res.connection_type) == "vpn"
+    )
 
     plan_download = float(config.plan_download_mbps or 0.0)
     plan_upload = float(config.plan_upload_mbps or 0.0)
@@ -150,22 +182,28 @@ def analyze_results(
         downloads = [float(res.download_mbps) for res, _ in completed_pairs]
         uploads = [float(res.upload_mbps) for res, _ in completed_pairs]
         pings = [float(res.ping_ms) for res, _ in completed_pairs]
+        jitters = [float(getattr(res, "jitter_ms", 0.0) or 0.0) for res, _ in completed_pairs]
 
         avg_download = round(mean(downloads), 2)
         avg_upload = round(mean(uploads), 2)
         median_download = round(median(downloads), 2)
+        p10_download = round(_compute_percentile(downloads, 10.0), 2)
         worst_download = round(min(downloads), 2)
         best_download = round(max(downloads), 2)
         worst_upload = round(min(uploads), 2)
         avg_ping = round(mean(pings), 2)
+        avg_jitter = round(mean(jitters), 2)
     else:
+        downloads = []
         avg_download = 0.0
         avg_upload = 0.0
         median_download = 0.0
+        p10_download = 0.0
         worst_download = 0.0
         best_download = 0.0
         worst_upload = 0.0
         avg_ping = 0.0
+        avg_jitter = 0.0
 
     download_pct = (
         round((avg_download / plan_download) * 100.0, 1)
@@ -193,6 +231,7 @@ def analyze_results(
 
     wired_downloads: list[float] = []
     wifi_downloads: list[float] = []
+    vpn_count = 0
     unknown_conn_count = 0
 
     hourly_data: dict[int, list[tuple[float, float]]] = defaultdict(list)
@@ -203,6 +242,8 @@ def analyze_results(
             wired_downloads.append(float(res.download_mbps))
         elif conn == "wifi":
             wifi_downloads.append(float(res.download_mbps))
+        elif conn == "vpn":
+            vpn_count += 1
         else:
             unknown_conn_count += 1
 
@@ -242,6 +283,18 @@ def analyze_results(
     has_plan = plan_download > 0
     has_enough_tests = total_tests >= min_tests
     below_threshold = has_plan and total_tests > 0 and avg_download < threshold_mbps
+    consistency_pct = (
+        round((sum(1 for dl in downloads if dl >= threshold_mbps) / total_tests) * 100.0, 1)
+        if has_plan and total_tests > 0
+        else 0.0
+    )
+    peak_congestion_warning = bool(
+        len(hourly_breakdown) >= 3
+        and avg_download > 0
+        and slowest_hours
+        and slowest_hours[0].count >= 2
+        and slowest_hours[0].avg_download_mbps < avg_download * 0.75
+    )
 
     should_complain = bool(has_plan and has_enough_tests and below_threshold)
 
@@ -281,6 +334,15 @@ def analyze_results(
             f"Wi-Fi note: {wifi_count}/{total_tests} tests were run over Wi-Fi; "
             "wired Ethernet tests strengthen evidence against ISP pushback."
         )
+    if failed_tests > 0:
+        reasons.append(
+            f"{failed_tests} speed test(s) failed due to connection errors/outages during this window."
+        )
+    if peak_congestion_warning:
+        reasons.append(
+            f"Peak-hour congestion detected: {slowest_hours[0].label} (UTC) averaged "
+            f"{slowest_hours[0].avg_download_mbps:.1f} Mbps."
+        )
 
     return AnalysisSummary(
         window_days=effective_window,
@@ -310,4 +372,11 @@ def analyze_results(
         should_complain=should_complain,
         reasons=reasons,
         wifi_warning=wifi_warning,
+        p10_download_mbps=p10_download,
+        consistency_pct=consistency_pct,
+        avg_jitter_ms=avg_jitter,
+        vpn_skipped_tests=vpn_skipped_tests,
+        failed_tests=failed_tests,
+        vpn_count=vpn_count,
+        peak_congestion_warning=peak_congestion_warning,
     )

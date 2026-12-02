@@ -447,6 +447,78 @@ class CLITests(unittest.TestCase):
             self.assertEqual(code3, 0)
             uninst_mock.assert_called_once_with(dry_run=True)
 
+            code4, _, _ = self._run_cli(["--data-dir", str(self.tmp_path), "schedule", "install", "--dry-run"])
+            self.assertEqual(code4, 0)
+            inst_mock.assert_called_with(dry_run=True, data_dir=self.tmp_path)
+
+    def test_scheduled_report_skips_email_quietly_and_saves_local_report(self) -> None:
+        cfg = Config(
+            provider_name="Comcast / Xfinity",
+            plan_download_mbps=100.0,
+            weekly_report_email=False,
+            email=EmailConfig(enabled=False),
+        )
+        save_config(cfg, data_dir=self.tmp_path)
+        append_result(_make_result(download=92.0, hours_ago=1), data_dir=self.tmp_path)
+
+        with mock.patch("netupgrader.cli.send_email") as email_mock:
+            code, stdout, stderr = self._run_cli(["report", "--email", "--scheduled"])
+        self.assertEqual(code, 0)
+        self.assertEqual(stderr, "")
+        self.assertIn("skipped per settings", stdout.lower())
+        email_mock.assert_not_called()
+        self.assertTrue((self.tmp_path / "reports" / "latest_weekly_report.txt").is_file())
+        self.assertTrue((self.tmp_path / "reports" / "latest_weekly_report.html").is_file())
+
+    def test_doctor_and_json_cli_flags(self) -> None:
+        import json
+
+        cfg = Config(provider_name="Google Fiber", plan_download_mbps=500.0, plan_upload_mbps=500.0)
+        save_config(cfg, data_dir=self.tmp_path)
+        append_result(_make_result(download=480.0, upload=475.0), data_dir=self.tmp_path)
+
+        with (
+            mock.patch("netupgrader.cli.detect_connection_type", return_value="wired"),
+            mock.patch(
+                "netupgrader.cli.get_schedule_status",
+                return_value={"platform": "linux", "installed": True, "details": "Installed"},
+            ),
+        ):
+            code_doc, out_doc, _ = self._run_cli(["doctor"])
+            self.assertEqual(code_doc, 0)
+            self.assertIn("NetUpgrader Doctor", out_doc)
+
+            code_doc_json, out_doc_json, _ = self._run_cli(["doctor", "--json"])
+            self.assertEqual(code_doc_json, 0)
+            doc_data = json.loads(out_doc_json)
+            self.assertEqual(doc_data["version"], "0.2.0")
+            self.assertTrue(len(doc_data["checks"]) >= 6)
+
+            code_st, out_st, _ = self._run_cli(["status", "--json"])
+            self.assertEqual(code_st, 0)
+            st_data = json.loads(out_st)
+            self.assertEqual(st_data["summary"]["total_tests"], 1)
+
+            code_rep, out_rep, _ = self._run_cli(["report", "--json"])
+            self.assertEqual(code_rep, 0)
+            rep_data = json.loads(out_rep)
+            self.assertIn("text", rep_data)
+
+    def test_test_failure_logs_failed_row_and_returns_nonzero(self) -> None:
+        save_config(Config(plan_download_mbps=100.0), data_dir=self.tmp_path)
+        with (
+            mock.patch("netupgrader.cli.run_speedtest", side_effect=RuntimeError("DNS failure")),
+            mock.patch("netupgrader.cli.detect_connection_type", return_value="wired"),
+        ):
+            code, _, stderr = self._run_cli(["test", "--force"])
+        self.assertEqual(code, 1)
+        self.assertIn("DNS failure", stderr)
+        rows = load_results(self.tmp_path, include_skipped=True)
+        self.assertEqual(len(rows), 1)
+        self.assertTrue(rows[0].skipped)
+        self.assertEqual(rows[0].skip_reason, "test_failed")
+        self.assertEqual(rows[0].error, "DNS failure")
+
 
 if __name__ == "__main__":
     unittest.main()

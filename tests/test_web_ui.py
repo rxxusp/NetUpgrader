@@ -68,9 +68,10 @@ class WebUITests(unittest.TestCase):
         path: str,
         method: str = "GET",
         json_body: dict | None = None,
+        extra_headers: dict[str, str] | None = None,
     ) -> tuple[int, dict[str, str], bytes]:
         data = None
-        headers = {}
+        headers = dict(extra_headers or {})
         if json_body is not None:
             data = json.dumps(json_body).encode("utf-8")
             headers["Content-Type"] = "application/json"
@@ -89,14 +90,17 @@ class WebUITests(unittest.TestCase):
         path: str,
         method: str = "GET",
         json_body: dict | None = None,
+        extra_headers: dict[str, str] | None = None,
     ) -> tuple[int, dict]:
-        status, _, raw = self._request(path, method=method, json_body=json_body)
+        status, _, raw = self._request(path, method=method, json_body=json_body, extra_headers=extra_headers)
         return status, json.loads(raw.decode("utf-8"))
 
     def test_static_assets_served(self) -> None:
         status, headers, body = self._request("/")
         self.assertEqual(status, 200)
         self.assertIn("text/html", headers.get("Content-Type", ""))
+        self.assertEqual(headers.get("X-Content-Type-Options"), "nosniff")
+        self.assertEqual(headers.get("X-Frame-Options"), "DENY")
         self.assertIn(b"NetUpgrader", body)
         self.assertIn(b"Run Speed Test Now", body)
 
@@ -389,6 +393,68 @@ class WebUITests(unittest.TestCase):
         status, data = self._json_request("/api/does-not-exist")
         self.assertEqual(status, 404)
         self.assertIn("error", data)
+
+    def test_cross_origin_post_blocked_and_same_origin_allowed(self) -> None:
+        bad_status, bad_data = self._json_request(
+            "/api/config",
+            method="POST",
+            json_body={"provider_name": "Evil"},
+            extra_headers={"Origin": "https://evil.example"},
+        )
+        self.assertEqual(bad_status, 403)
+        self.assertIn("Cross-origin", bad_data["error"])
+
+        ok_status, ok_data = self._json_request(
+            "/api/config",
+            method="POST",
+            json_body={"provider_name": "Sonic", "preferred_engine": "cloudflare", "skip_on_vpn": False},
+            extra_headers={"Origin": self.base_url},
+        )
+        self.assertEqual(ok_status, 200)
+        self.assertEqual(ok_data["config"]["preferred_engine"], "cloudflare")
+        self.assertFalse(ok_data["config"]["skip_on_vpn"])
+
+        inv_status, _ = self._json_request(
+            "/api/config",
+            method="POST",
+            json_body={"preferred_engine": "bogus"},
+        )
+        self.assertEqual(inv_status, 400)
+
+    def test_diagnostics_email_test_and_complaint_dismiss(self) -> None:
+        with mock.patch("netupgrader.web_ui.detect_connection_type", return_value="wired"):
+            d_status, d_data = self._json_request("/api/diagnostics")
+        self.assertEqual(d_status, 200)
+        self.assertEqual(d_data["version"], "0.2.0")
+        self.assertEqual(d_data["connection_type"], "wired")
+
+        save_config(
+            Config(
+                email=EmailConfig(
+                    enabled=True,
+                    smtp_host="smtp.gmail.com",
+                    smtp_port=587,
+                    username="me@gmail.com",
+                    password="secret",
+                    from_address="me@gmail.com",
+                )
+            ),
+            data_dir=self.tmp_path,
+        )
+        with mock.patch("netupgrader.web_ui.send_email") as send_mock:
+            e_status, e_data = self._json_request("/api/email/test", method="POST", json_body={})
+        self.assertEqual(e_status, 200)
+        self.assertTrue(e_data["ok"])
+        send_mock.assert_called_once()
+
+        from netupgrader.storage import save_pending_complaint
+
+        save_pending_complaint({"subject": "Slow"}, data_dir=self.tmp_path)
+        self.assertIsNotNone(load_pending_complaint(self.tmp_path))
+        dis_status, dis_data = self._json_request("/api/complaint/dismiss", method="POST", json_body={})
+        self.assertEqual(dis_status, 200)
+        self.assertTrue(dis_data["ok"])
+        self.assertIsNone(load_pending_complaint(self.tmp_path))
 
 
 if __name__ == "__main__":

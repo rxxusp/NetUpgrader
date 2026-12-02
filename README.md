@@ -61,16 +61,16 @@ pip install -e .
 
 ## What NetUpgrader Does
 
-- **Auto-detects your ISP:** Looks up your internet provider via `ipinfo.io` (with automatic fallback), lets you confirm or edit the name, and pre-fills the provider's support email from a built-in directory of 18+ major ISPs (Xfinity/Comcast, Spectrum, AT&T, Verizon, Cox, Frontier, CenturyLink/Lumen, Optimum, T-Mobile Home Internet, Starlink, Google Fiber, Rogers, Bell, Telus, BT, Virgin Media, Sky Broadband, Vodafone, and more).
+- **Auto-detects your ISP:** Looks up your internet provider via `ipinfo.io` (with automatic fallback), lets you confirm or edit the name, and pre-fills the provider's support email from a built-in directory of 35+ major ISPs across the US, Canada, UK, EU, and Australia (Xfinity/Comcast, Spectrum, AT&T, Verizon, Cox, Frontier, CenturyLink/Lumen, Optimum, T-Mobile Home Internet, Starlink, Google Fiber, Astound, Ziply, Sonic, Rogers, Bell, Telus, Videotron, BT, Virgin Media, Sky Broadband, TalkTalk, Telstra, Optus, Deutsche Telekom, Orange, Free, KPN, and more).
 - **Remembers your plan speed once:** Enter your advertised download and upload speeds during setup (Web UI or terminal wizard).
-- **Runs hourly speed tests across Mac, Windows, and Linux:** Stores every result locally in `~/.netupgrader/history.csv`.
-- **Notes Wi-Fi vs. wired on every test:** Records whether your computer was on Ethernet (`wired`) or `wifi`, breaks down wired vs. Wi-Fi averages in reports, and warns if most tests were run over Wi-Fi so your ISP can't dismiss the data as wireless interference.
+- **Runs hourly speed tests across Mac, Windows, and Linux:** Built-in Cloudflare engine with adaptive multi-stream bursts for gigabit lines, latency + jitter tracking, and optional `speedtest-cli` support. Stores every result locally in `~/.netupgrader/history.csv`.
+- **Notes Wi-Fi vs. wired & skips VPN tunnels:** Records whether your computer was on Ethernet (`wired`), `wifi`, or `vpn`, breaks down wired vs. Wi-Fi averages in reports, automatically skips scheduled tests while on a VPN (`skip_on_vpn`, bypassable with `--force`), and warns if most tests were run over Wi-Fi.
 - **Skips busy-network moments:** Checks active local network throughput first and skips the test if your computer is already busy downloading or uploading something large (configurable threshold, default `5.0 Mbps`).
 - **Fair complaint threshold:** Never cries wolf over one slow evening. A complaint is only recommended when **all** fairness checks are met:
   1. A **14-day evaluation window** (configurable)
-  2. At least **200 completed tests** (configurable; skipped busy-network runs don't count against your ISP)
+  2. At least **200 completed tests** (configurable; skipped busy-network/VPN runs don't count against your ISP)
   3. Average download speed is **below 80%** of your advertised plan speed (configurable)
-- **Polite, factual complaints with CSV evidence:** Drafts a calm, concise email showing your plan speed, average & worst speeds (% of advertised), busiest slow hours, total test count, wired vs. Wi-Fi breakdown, and attaches a clean UTF-8 CSV spreadsheet that opens directly in Excel, Apple Numbers, or Google Sheets.
+- **Polite, factual complaints with CSV evidence:** Drafts a calm, concise email showing your plan speed, average, P10 (slow-hour), & worst speeds (% of advertised), plan consistency %, jitter, busiest slow hours, total test count, wired vs. Wi-Fi breakdown, and attaches a clean UTF-8 CSV spreadsheet that opens directly in Excel, Apple Numbers, or Google Sheets. Also supports one-click **Copy Email Text** and **Open in Email App** (`mailto:`) if you prefer not to configure SMTP.
 - **Mandatory "Send it?" confirmation:** Enabled (`confirm_before_send = true`) by default and toggleable in Settings. NetUpgrader will **never** send a complaint email without your explicit confirmation unless you choose to turn that safeguard off.
 - **Weekly reports — even when nothing is wrong:** View a clear summary in your terminal, in the Web UI, or delivered to your inbox every week so you always know how your connection is performing.
 - **No automatic escalation:** If speeds stay below what you pay for, NetUpgrader suggests practical next steps you can take yourself (such as calling ISP retention/technical support with your CSV log or filing with your national regulator like the FCC, CRTC/CCTS, or Ofcom). It never files complaints or escalates automatically.
@@ -83,10 +83,10 @@ Running `netupgrader` (or `netupgrader ui`) starts a local web dashboard at `htt
 
 The dashboard is organized into four straightforward sections:
 
-1. **Setup & Settings:** One-click ISP auto-detection, plan download/upload speed fields, optional email SMTP setup (with Gmail, Outlook, Yahoo, iCloud, and Fastmail presets), the **"Always ask before sending complaint"** safety toggle, and one-click hourly background scheduling.
-2. **Overview Cards:** Average download vs. promised plan (with progress bar), connection quality & wired/Wi-Fi breakdown, and complaint readiness counter (e.g., `142 / 200 tests • 14-day window`), alongside **Run Speed Test Now** and **Export CSV** actions.
-3. **Speed Trend Chart & Recent Tests:** Download and upload speeds plotted against your promised plan line and the 80% threshold line, plus a recent test log with `Wired`, `Wi-Fi`, and `Skipped` badges.
-4. **Weekly Report & Complaint Preview Modal:** Read or email your weekly summary, review suggested next steps, inspect the full polite complaint draft + CSV attachment, and confirm explicitly before anything is sent.
+1. **Setup & Settings:** One-click ISP auto-detection, plan download/upload speed fields, VPN auto-skip and engine selection, optional email SMTP setup (with Gmail, Outlook, Yahoo, iCloud, Fastmail presets, and a **Send Test Email** button), the **"Always ask before sending complaint"** safety toggle, and one-click hourly background scheduling.
+2. **Overview Cards:** Average download vs. promised plan (with consistency %, P10 slow-hour speed, jitter, and progress bar), connection quality & wired/Wi-Fi breakdown, and complaint readiness counter (e.g., `142 / 200 tests • 14-day window`), alongside **Run Speed Test Now**, **Export CSV**, and **Light/Dark/Auto Theme** controls.
+3. **Speed Trend Chart, Hourly Profile & Recent Tests:** Download and upload speeds plotted against your promised plan line and the 80% threshold line with `24h`–`All` range filters, a local-time **Hourly Speed Profile** highlighting peak-hour congestion, and a recent test log with `Wired`, `Wi-Fi`, `VPN`, `Skipped`, and `Failed` badges.
+4. **Weekly Report & Complaint Preview Modal:** Read or email your weekly summary, review suggested next steps, inspect the full polite complaint draft + CSV attachment, copy or open it in your default mail app without SMTP, or confirm explicitly before anything is sent.
 
 ---
 
@@ -99,10 +99,11 @@ Prefer the terminal? Every feature is available from the command line:
 | `netupgrader` | Launch the simple Web UI in your browser |
 | `netupgrader ui [--host 127.0.0.1] [--port 8765] [--no-browser]` | Start the local Web UI with custom host/port options |
 | `netupgrader setup` | Run the guided terminal setup wizard (ISP detection, plan speeds, email, scheduler) |
-| `netupgrader test [--force]` | Run a single speed test now (`--force` bypasses the busy-network check) |
-| `netupgrader status` | Print your plan speeds, recent averages, test count, scheduler state, and complaint readiness |
-| `netupgrader report [--days 7] [--email]` | Print the weekly speed report in the terminal (and optionally email it) |
+| `netupgrader test [--force] [--engine auto\|cloudflare\|speedtest] [--json]` | Run a single speed test now (`--force` bypasses VPN and busy-network checks) |
+| `netupgrader status [--json]` | Print your plan speeds, recent averages, test count, scheduler state, and complaint readiness |
+| `netupgrader report [--days 7] [--email] [--json]` | Print the weekly speed report in the terminal (and optionally email it) |
 | `netupgrader complain [--yes] [--dry-run]` | Preview the complaint email + CSV attachment and confirm before sending |
+| `netupgrader doctor [--json]` | Run local system, config, network, engine, email, and scheduler diagnostics |
 | `netupgrader schedule install` | Set up automatic hourly speed tests + weekly reports for your OS |
 | `netupgrader schedule status` | Check whether background scheduling is installed |
 | `netupgrader schedule uninstall` | Remove the scheduled background jobs |

@@ -35,8 +35,8 @@ def _get_launch_agents_dir() -> Path:
     return Path.home() / "Library" / "LaunchAgents"
 
 
-def _get_logs_dir() -> Path:
-    return get_data_dir() / "logs"
+def _get_logs_dir(data_dir: Path | None = None) -> Path:
+    return get_data_dir(data_dir) / "logs"
 
 
 def build_launchd_plist(
@@ -45,15 +45,16 @@ def build_launchd_plist(
     label: str,
     interval_seconds: int | None = None,
     calendar_interval: dict | None = None,
+    log_dir: Path | None = None,
 ) -> str:
     """Generate a valid macOS launchd XML property list string."""
-    log_dir = _get_logs_dir()
+    effective_log_dir = log_dir if log_dir is not None else _get_logs_dir()
     payload: dict = {
         "Label": label,
         "ProgramArguments": [python_executable, *args],
         "RunAtLoad": False,
-        "StandardOutPath": str(log_dir / f"{label}.out.log"),
-        "StandardErrorPath": str(log_dir / f"{label}.err.log"),
+        "StandardOutPath": str(effective_log_dir / f"{label}.out.log"),
+        "StandardErrorPath": str(effective_log_dir / f"{label}.err.log"),
         "EnvironmentVariables": {
             "PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
         },
@@ -66,18 +67,19 @@ def build_launchd_plist(
     return plistlib.dumps(payload, fmt=plistlib.FMT_XML, sort_keys=True).decode("utf-8")
 
 
-def build_cron_entries(python_executable: str) -> str:
+def build_cron_entries(python_executable: str, data_dir: Path | None = None) -> str:
     """Build an idempotent crontab block for hourly speed tests and weekly email reports."""
     py_quoted = shlex.quote(python_executable)
-    log_dir = _get_logs_dir()
+    log_dir = _get_logs_dir(data_dir)
     test_log = shlex.quote(str(log_dir / "cron-test.log"))
     report_log = shlex.quote(str(log_dir / "cron-report.log"))
+    data_dir_flag = f"--data-dir {shlex.quote(str(data_dir))} " if data_dir is not None else ""
 
     return "\n".join(
         [
             CRON_BEGIN_MARKER,
-            f"0 * * * * {py_quoted} -m netupgrader test >> {test_log} 2>&1",
-            f"0 9 * * 0 {py_quoted} -m netupgrader report --email >> {report_log} 2>&1",
+            f"0 * * * * {py_quoted} -m netupgrader {data_dir_flag}test >> {test_log} 2>&1",
+            f"0 9 * * 0 {py_quoted} -m netupgrader {data_dir_flag}report --email --scheduled >> {report_log} 2>&1",
             CRON_END_MARKER,
         ]
     )
@@ -113,9 +115,10 @@ def _merge_cron_block(existing: str, block: str | None) -> str:
     return "\n".join(kept) + "\n"
 
 
-def build_windows_task_commands(python_executable: str) -> list[list[str]]:
+def build_windows_task_commands(python_executable: str, data_dir: Path | None = None) -> list[list[str]]:
     """Build schtasks commands to register hourly speed tests and weekly reports on Windows."""
     py_quoted = f'"{python_executable}"'
+    data_dir_flag = f'--data-dir "{data_dir}" ' if data_dir is not None else ""
     return [
         [
             "schtasks",
@@ -128,7 +131,7 @@ def build_windows_task_commands(python_executable: str) -> list[list[str]]:
             "/TN",
             WINDOWS_HOURLY_TASK,
             "/TR",
-            f"{py_quoted} -m netupgrader test",
+            f"{py_quoted} -m netupgrader {data_dir_flag}test",
         ],
         [
             "schtasks",
@@ -143,27 +146,31 @@ def build_windows_task_commands(python_executable: str) -> list[list[str]]:
             "/TN",
             WINDOWS_WEEKLY_TASK,
             "/TR",
-            f"{py_quoted} -m netupgrader report --email",
+            f"{py_quoted} -m netupgrader {data_dir_flag}report --email --scheduled",
         ],
     ]
 
 
-def _install_macos(py: str, dry_run: bool) -> dict:
+def _install_macos(py: str, dry_run: bool, data_dir: Path | None = None) -> dict:
     agents_dir = _get_launch_agents_dir()
     hourly_path = agents_dir / f"{MACOS_HOURLY_LABEL}.plist"
     weekly_path = agents_dir / f"{MACOS_WEEKLY_LABEL}.plist"
+    log_dir = _get_logs_dir(data_dir)
+    data_args = ["--data-dir", str(data_dir)] if data_dir is not None else []
 
     hourly_xml = build_launchd_plist(
         py,
-        ["-m", "netupgrader", "test"],
+        ["-m", "netupgrader", *data_args, "test"],
         label=MACOS_HOURLY_LABEL,
         interval_seconds=3600,
+        log_dir=log_dir,
     )
     weekly_xml = build_launchd_plist(
         py,
-        ["-m", "netupgrader", "report", "--email"],
+        ["-m", "netupgrader", *data_args, "report", "--email", "--scheduled"],
         label=MACOS_WEEKLY_LABEL,
         calendar_interval={"Weekday": 0, "Hour": 9, "Minute": 0},
+        log_dir=log_dir,
     )
     artifacts = {
         str(hourly_path): hourly_xml,
@@ -179,7 +186,7 @@ def _install_macos(py: str, dry_run: bool) -> dict:
         }
 
     agents_dir.mkdir(parents=True, exist_ok=True)
-    _get_logs_dir().mkdir(parents=True, exist_ok=True)
+    log_dir.mkdir(parents=True, exist_ok=True)
     hourly_path.write_text(hourly_xml, encoding="utf-8")
     weekly_path.write_text(weekly_xml, encoding="utf-8")
 
@@ -220,8 +227,8 @@ def _install_macos(py: str, dry_run: bool) -> dict:
     }
 
 
-def _install_linux(py: str, dry_run: bool) -> dict:
-    block = build_cron_entries(py)
+def _install_linux(py: str, dry_run: bool, data_dir: Path | None = None) -> dict:
+    block = build_cron_entries(py, data_dir=data_dir)
     artifacts = {"crontab": block}
 
     if dry_run:
@@ -232,7 +239,7 @@ def _install_linux(py: str, dry_run: bool) -> dict:
             "artifacts": artifacts,
         }
 
-    _get_logs_dir().mkdir(parents=True, exist_ok=True)
+    _get_logs_dir(data_dir).mkdir(parents=True, exist_ok=True)
     try:
         current = subprocess.run(
             ["crontab", "-l"],
@@ -273,8 +280,8 @@ def _install_linux(py: str, dry_run: bool) -> dict:
     }
 
 
-def _install_windows(py: str, dry_run: bool) -> dict:
-    commands = build_windows_task_commands(py)
+def _install_windows(py: str, dry_run: bool, data_dir: Path | None = None) -> dict:
+    commands = build_windows_task_commands(py, data_dir=data_dir)
     artifacts = {"commands": commands}
 
     if dry_run:
@@ -314,15 +321,16 @@ def _install_windows(py: str, dry_run: bool) -> dict:
 def install_schedule(
     python_executable: str | None = None,
     dry_run: bool = False,
+    data_dir: Path | None = None,
 ) -> dict:
     """Install hourly speed test and weekly report jobs for the current OS."""
     py = python_executable or sys.executable
     plat = get_platform()
     if plat == "macos":
-        return _install_macos(py, dry_run=dry_run)
+        return _install_macos(py, dry_run=dry_run, data_dir=data_dir)
     if plat == "windows":
-        return _install_windows(py, dry_run=dry_run)
-    return _install_linux(py, dry_run=dry_run)
+        return _install_windows(py, dry_run=dry_run, data_dir=data_dir)
+    return _install_linux(py, dry_run=dry_run, data_dir=data_dir)
 
 
 def uninstall_schedule(dry_run: bool = False) -> dict:

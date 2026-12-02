@@ -315,6 +315,171 @@ ISP_DIRECTORY: list[dict[str, Any]] = [
         "escalation_label": "Arcep Consumer Portal",
         "escalation_url": "https://jalerte.arcep.fr/",
     },
+    {
+        "name": "Astound Broadband",
+        "aliases": [
+            "astound",
+            "astound broadband",
+            "rcn",
+            "grande",
+            "wave broadband",
+        ],
+        "support_email": "ask@astound.com",
+        "country": "US",
+        "escalation_label": "FCC Consumer Complaints",
+        "escalation_url": "https://consumercomplaints.fcc.gov",
+    },
+    {
+        "name": "Breezeline",
+        "aliases": [
+            "breezeline",
+            "atlantic broadband",
+        ],
+        "support_email": "support@breezeline.com",
+        "country": "US",
+        "escalation_label": "FCC Consumer Complaints",
+        "escalation_url": "https://consumercomplaints.fcc.gov",
+    },
+    {
+        "name": "Consolidated / Fidium Fiber",
+        "aliases": [
+            "consolidated communications",
+            "fidium",
+            "fidium fiber",
+        ],
+        "support_email": "support@fidiumfiber.com",
+        "country": "US",
+        "escalation_label": "FCC Consumer Complaints",
+        "escalation_url": "https://consumercomplaints.fcc.gov",
+    },
+    {
+        "name": "Metronet",
+        "aliases": [
+            "metronet",
+            "metronet fiber",
+        ],
+        "support_email": "customer_service@metronet.com",
+        "country": "US",
+        "escalation_label": "FCC Consumer Complaints",
+        "escalation_url": "https://consumercomplaints.fcc.gov",
+    },
+    {
+        "name": "Ziply Fiber",
+        "aliases": [
+            "ziply",
+            "ziply fiber",
+        ],
+        "support_email": "support@ziplyfiber.com",
+        "country": "US",
+        "escalation_label": "FCC Consumer Complaints",
+        "escalation_url": "https://consumercomplaints.fcc.gov",
+    },
+    {
+        "name": "Sonic",
+        "aliases": [
+            "sonic",
+            "sonic.net",
+            "sonic telecom",
+        ],
+        "support_email": "support@sonic.com",
+        "country": "US",
+        "escalation_label": "FCC Consumer Complaints",
+        "escalation_url": "https://consumercomplaints.fcc.gov",
+    },
+    {
+        "name": "Videotron",
+        "aliases": [
+            "videotron",
+            "vidéotron",
+            "videotron ltee",
+        ],
+        "support_email": "service@videotron.ca",
+        "country": "CA",
+        "escalation_label": "CCTS Telecom Complaints",
+        "escalation_url": "https://www.ccts-cprst.ca/for-consumers/complaints/",
+    },
+    {
+        "name": "TalkTalk",
+        "aliases": [
+            "talktalk",
+            "talktalk telecom",
+        ],
+        "support_email": "concerns@talktalkplc.com",
+        "country": "UK",
+        "escalation_label": "Ofcom / Communications Ombudsman",
+        "escalation_url": "https://www.ofcom.org.uk/complaints/complain-about-phones-or-internet-services",
+    },
+    {
+        "name": "Plusnet",
+        "aliases": [
+            "plusnet",
+            "plusnet plc",
+        ],
+        "support_email": "complaints@plus.net",
+        "country": "UK",
+        "escalation_label": "Ofcom / Communications Ombudsman",
+        "escalation_url": "https://www.ofcom.org.uk/complaints/complain-about-phones-or-internet-services",
+    },
+    {
+        "name": "Telstra",
+        "aliases": [
+            "telstra",
+            "telstra internet",
+            "telstra corporation",
+        ],
+        "support_email": "complaints@team.telstra.com",
+        "country": "AU",
+        "escalation_label": "Telecommunications Industry Ombudsman (TIO)",
+        "escalation_url": "https://www.tio.com.au/complaints",
+    },
+    {
+        "name": "Optus",
+        "aliases": [
+            "optus",
+            "singtel optus",
+            "optus internet",
+        ],
+        "support_email": "complaints@optus.com.au",
+        "country": "AU",
+        "escalation_label": "Telecommunications Industry Ombudsman (TIO)",
+        "escalation_url": "https://www.tio.com.au/complaints",
+    },
+    {
+        "name": "Aussie Broadband",
+        "aliases": [
+            "aussie broadband",
+            "aussiebroadband",
+        ],
+        "support_email": "support@aussiebroadband.com.au",
+        "country": "AU",
+        "escalation_label": "Telecommunications Industry Ombudsman (TIO)",
+        "escalation_url": "https://www.tio.com.au/complaints",
+    },
+    {
+        "name": "Free (Iliad)",
+        "aliases": [
+            "free sas",
+            "freebox",
+            "proxad",
+            "iliad",
+        ],
+        "support_email": "assistance@free.fr",
+        "country": "FR",
+        "escalation_label": "Arcep Consumer Portal",
+        "escalation_url": "https://jalerte.arcep.fr/",
+    },
+    {
+        "name": "KPN",
+        "aliases": [
+            "kpn",
+            "kpn b.v.",
+            "koninklijke kpn",
+        ],
+        "support_email": "klantenservice@kpn.com",
+        "country": "NL",
+        "escalation_label": "ACM ConsuWijzer",
+        "escalation_url": "https://www.consuwijzer.nl/",
+    },
 ]
 
 
@@ -454,6 +619,15 @@ class EmailConfig:
         )
 
 
+def _normalize_engine(value: Any) -> str:
+    cleaned = str(value or "auto").strip().lower()
+    if cleaned in {"auto", "cloudflare", "speedtest"}:
+        return cleaned
+    if cleaned == "speedtest-cli":
+        return "speedtest"
+    return "auto"
+
+
 @dataclass
 class Config:
     """Persistent user configuration for NetUpgrader."""
@@ -474,6 +648,8 @@ class Config:
     country: str = "US"
     setup_complete: bool = False
     email: EmailConfig = field(default_factory=EmailConfig)
+    skip_on_vpn: bool = True
+    preferred_engine: str = "auto"
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -493,6 +669,8 @@ class Config:
             "country": str(self.country),
             "setup_complete": bool(self.setup_complete),
             "email": self.email.to_dict() if isinstance(self.email, EmailConfig) else EmailConfig.from_dict(self.email).to_dict(),
+            "skip_on_vpn": bool(self.skip_on_vpn),
+            "preferred_engine": _normalize_engine(self.preferred_engine),
         }
 
     @classmethod
@@ -518,6 +696,8 @@ class Config:
             country=str(data.get("country", "US") or "US"),
             setup_complete=_to_bool(data.get("setup_complete"), False),
             email=email_cfg,
+            skip_on_vpn=_to_bool(data.get("skip_on_vpn"), True),
+            preferred_engine=_normalize_engine(data.get("preferred_engine")),
         )
 
 

@@ -4,6 +4,10 @@ from __future__ import annotations
 
 import argparse
 import getpass
+import importlib.util
+import json
+import os
+import platform
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -13,12 +17,16 @@ from netupgrader.analyzer import AnalysisSummary, analyze_results
 from netupgrader.config import (
     Config,
     EmailConfig,
+    config_exists,
     find_isp_entry,
+    get_config_path,
+    get_data_dir,
     load_config,
     save_config,
 )
 from netupgrader.isp import detect_isp_safe
 from netupgrader.mailer import SMTP_PRESETS, MailerError, send_complaint, send_email
+from netupgrader.network import detect_connection_type
 from netupgrader.reporter import (
     build_complaint_draft,
     format_weekly_report_html,
@@ -33,13 +41,14 @@ from netupgrader.scheduler import (
 from netupgrader.speedtest_runner import SpeedTestResult, run_speedtest
 from netupgrader.storage import (
     append_result,
+    clear_pending_complaint,
     export_spreadsheet,
     load_pending_complaint,
     load_results,
     load_sent_complaints,
     save_pending_complaint,
 )
-from netupgrader.web_ui import run_ui
+from netupgrader.web_ui import run_ui, sanitize_config_dict
 
 
 def _get_version() -> str:
@@ -241,17 +250,50 @@ def _cmd_setup(args: argparse.Namespace, data_dir: Path | None) -> int:
 def _cmd_test(args: argparse.Namespace, data_dir: Path | None) -> int:
     cfg = load_config(data_dir=data_dir)
     check_busy = not bool(args.force)
+    engine_arg = getattr(args, "engine", "auto") or "auto"
+    as_json = bool(getattr(args, "json", False))
 
-    result = run_speedtest(config=cfg, check_busy=check_busy)
+    try:
+        result = run_speedtest(config=cfg, check_busy=check_busy, preferred_engine=engine_arg)
+    except Exception as exc:
+        failed_result = SpeedTestResult(
+            timestamp=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            download_mbps=0.0,
+            upload_mbps=0.0,
+            ping_ms=0.0,
+            server_name="",
+            connection_type=detect_connection_type(),
+            skipped=True,
+            skip_reason="test_failed",
+            busy_mbps=0.0,
+            engine="failed",
+            jitter_ms=0.0,
+            error=str(exc),
+        )
+        append_result(failed_result, data_dir=data_dir)
+        if as_json:
+            print(json.dumps({"ok": False, "error": str(exc), "result": failed_result.to_dict()}, indent=2))
+        else:
+            print(f"Speed test failed: {exc}", file=sys.stderr)
+        return 1
+
     append_result(result, data_dir=data_dir)
 
     if result.skipped:
-        print(
-            f"Speed test skipped ({result.skip_reason or 'network busy'}): "
-            f"network traffic was {result.busy_mbps:.2f} Mbps "
-            f"(threshold {cfg.busy_threshold_mbps:.1f} Mbps). "
-            f"Use `netupgrader test --force` to run anyway."
-        )
+        if as_json:
+            print(json.dumps({"ok": True, "result": result.to_dict()}, indent=2))
+        elif result.skip_reason == "vpn_active":
+            print(
+                "Speed test skipped (vpn_active): active VPN tunnel detected so ISP measurements stay fair. "
+                "Use `netupgrader test --force` to run anyway."
+            )
+        else:
+            print(
+                f"Speed test skipped ({result.skip_reason or 'network busy'}): "
+                f"network traffic was {result.busy_mbps:.2f} Mbps "
+                f"(threshold {cfg.busy_threshold_mbps:.1f} Mbps). "
+                f"Use `netupgrader test --force` to run anyway."
+            )
         return 0
 
     pct_note = ""
@@ -259,10 +301,12 @@ def _cmd_test(args: argparse.Namespace, data_dir: Path | None) -> int:
         pct = (result.download_mbps / cfg.plan_download_mbps) * 100.0
         pct_note = f" ({pct:.1f}% of {cfg.plan_download_mbps:g} Mbps plan)"
 
-    print(f"Download : {result.download_mbps:.2f} Mbps{pct_note}")
-    print(f"Upload   : {result.upload_mbps:.2f} Mbps")
-    print(f"Ping     : {result.ping_ms:.1f} ms")
-    print(f"Link     : {result.connection_type} | Server: {result.server_name or 'auto'}")
+    if not as_json:
+        print(f"Download : {result.download_mbps:.2f} Mbps{pct_note}")
+        print(f"Upload   : {result.upload_mbps:.2f} Mbps")
+        jitter_note = f" (jitter {result.jitter_ms:.1f} ms)" if result.jitter_ms > 0 else ""
+        print(f"Ping     : {result.ping_ms:.1f} ms{jitter_note}")
+        print(f"Link     : {result.connection_type} | Server: {result.server_name or 'auto'}")
 
     results_window = load_results(
         data_dir=data_dir,
@@ -276,23 +320,41 @@ def _cmd_test(args: argparse.Namespace, data_dir: Path | None) -> int:
         draft = build_complaint_draft(summary, cfg, attachment_path=csv_path)
         if cfg.confirm_before_send:
             save_pending_complaint(draft.to_dict(), data_dir=data_dir)
-            print(
-                "\n[!] Fair-complaint criteria met! A polite draft with your CSV speed log is ready."
-            )
-            print("    Nothing was sent automatically. Review & confirm with: netupgrader complain")
+            if not as_json:
+                print(
+                    "\n[!] Fair-complaint criteria met! A polite draft with your CSV speed log is ready."
+                )
+                print("    Nothing was sent automatically. Review & confirm with: netupgrader complain")
         else:
             if cfg.email.enabled and draft.to_email:
                 try:
                     send_complaint(draft, cfg, confirmed=True, data_dir=data_dir)
-                    print(f"\nComplaint email sent to {draft.to_email} with CSV speed log attached.")
+                    if not as_json:
+                        print(f"\nComplaint email sent to {draft.to_email} with CSV speed log attached.")
                 except MailerError as exc:
                     save_pending_complaint(draft.to_dict(), data_dir=data_dir)
-                    print(f"\nCould not send complaint email automatically ({exc}). Saved as pending draft.")
+                    if not as_json:
+                        print(f"\nCould not send complaint email automatically ({exc}). Saved as pending draft.")
             else:
                 save_pending_complaint(draft.to_dict(), data_dir=data_dir)
-                print(
-                    "\n[!] Complaint criteria met, but email/provider address is not configured. Draft saved."
-                )
+                if not as_json:
+                    print(
+                        "\n[!] Complaint criteria met, but email/provider address is not configured. Draft saved."
+                    )
+    elif summary.total_tests >= cfg.min_tests:
+        clear_pending_complaint(data_dir=data_dir)
+
+    if as_json:
+        print(
+            json.dumps(
+                {
+                    "ok": True,
+                    "result": result.to_dict(),
+                    "summary": summary.to_dict(),
+                },
+                indent=2,
+            )
+        )
 
     return 0
 
@@ -309,6 +371,21 @@ def _cmd_status(args: argparse.Namespace, data_dir: Path | None) -> int:
     pending = load_pending_complaint(data_dir=data_dir)
     sent = load_sent_complaints(data_dir=data_dir)
 
+    if getattr(args, "json", False):
+        print(
+            json.dumps(
+                {
+                    "config": sanitize_config_dict(cfg),
+                    "summary": summary.to_dict(),
+                    "schedule": schedule,
+                    "pending_complaint": pending,
+                    "sent_complaints_count": len(sent),
+                },
+                indent=2,
+            )
+        )
+        return 0
+
     print("NetUpgrader Status")
     print("=" * 54)
     print(f"Provider : {cfg.provider_name or '(not configured — run `netupgrader setup`)'}")
@@ -321,13 +398,15 @@ def _cmd_status(args: argparse.Namespace, data_dir: Path | None) -> int:
 
     print(
         f"Window   : Last {summary.window_days} days "
-        f"({summary.total_tests} completed / {cfg.min_tests} min, {summary.skipped_tests} skipped)"
+        f"({summary.total_tests} completed / {cfg.min_tests} min, {summary.skipped_tests} skipped"
+        + (f", {summary.failed_tests} failed)" if summary.failed_tests > 0 else ")")
     )
 
     if summary.total_tests > 0:
         pct_text = f" ({summary.download_pct_of_plan:.1f}% of plan)" if cfg.plan_download_mbps > 0 else ""
         print(f"Avg Down : {summary.avg_download_mbps:.2f} Mbps{pct_text}")
-        print(f"Avg Up   : {summary.avg_upload_mbps:.2f} Mbps | Avg Ping: {summary.avg_ping_ms:.1f} ms")
+        jitter_text = f" (jitter {summary.avg_jitter_ms:.1f} ms)" if summary.avg_jitter_ms > 0 else ""
+        print(f"Avg Up   : {summary.avg_upload_mbps:.2f} Mbps | Avg Ping: {summary.avg_ping_ms:.1f} ms{jitter_text}")
         print(
             f"Links    : {summary.wired_count} wired, {summary.wifi_count} Wi-Fi, "
             f"{summary.unknown_conn_count} unknown"
@@ -361,6 +440,8 @@ def _cmd_status(args: argparse.Namespace, data_dir: Path | None) -> int:
 def _cmd_report(args: argparse.Namespace, data_dir: Path | None) -> int:
     cfg = load_config(data_dir=data_dir)
     days = max(1, int(args.days))
+    as_json = bool(getattr(args, "json", False))
+    scheduled = bool(getattr(args, "scheduled", False))
 
     all_recent = load_results(data_dir=data_dir, days=days * 2, include_skipped=True)
     now = datetime.now(timezone.utc)
@@ -380,14 +461,38 @@ def _cmd_report(args: argparse.Namespace, data_dir: Path | None) -> int:
     )
 
     text_report = format_weekly_report_text(current_summary, cfg, previous_summary=previous_summary)
-    print(text_report)
+    html_report = format_weekly_report_html(current_summary, cfg, previous_summary=previous_summary)
+
+    if scheduled:
+        reports_dir = get_data_dir(data_dir) / "reports"
+        reports_dir.mkdir(parents=True, exist_ok=True)
+        (reports_dir / "latest_weekly_report.txt").write_text(text_report + "\n", encoding="utf-8")
+        (reports_dir / "latest_weekly_report.html").write_text(html_report, encoding="utf-8")
+
+    if as_json:
+        print(
+            json.dumps(
+                {
+                    "summary": current_summary.to_dict(),
+                    "previous_summary": previous_summary.to_dict() if previous_summary else None,
+                    "text": text_report,
+                },
+                indent=2,
+            )
+        )
+    else:
+        print(text_report)
 
     if args.email:
+        if scheduled and (not cfg.email.enabled or not cfg.weekly_report_email):
+            if not as_json:
+                print("\nScheduled report saved locally; email delivery skipped per settings.")
+            return 0
+
         to_addr = (cfg.email.from_address or cfg.email.username or "").strip()
         if not cfg.email.enabled or not to_addr:
             print("Cannot email report: configure SMTP email first via `netupgrader setup`.", file=sys.stderr)
             return 1
-        html_report = format_weekly_report_html(current_summary, cfg, previous_summary=previous_summary)
         subject = f"NetUpgrader Weekly Speed Report — {cfg.provider_name or 'Your ISP'}"
         try:
             send_email(
@@ -397,7 +502,8 @@ def _cmd_report(args: argparse.Namespace, data_dir: Path | None) -> int:
                 body_text=text_report,
                 body_html=html_report,
             )
-            print(f"\nWeekly report emailed to {to_addr}.")
+            if not as_json:
+                print(f"\nWeekly report emailed to {to_addr}.")
         except MailerError as exc:
             print(f"Failed to email report: {exc}", file=sys.stderr)
             return 1
@@ -463,10 +569,12 @@ def _cmd_complain(args: argparse.Namespace, data_dir: Path | None) -> int:
 
 
 def _cmd_schedule(args: argparse.Namespace, data_dir: Path | None) -> int:
-    del data_dir
     action = args.schedule_action
     if action == "install":
-        res = install_schedule(dry_run=bool(args.dry_run))
+        if data_dir is not None:
+            res = install_schedule(dry_run=bool(args.dry_run), data_dir=data_dir)
+        else:
+            res = install_schedule(dry_run=bool(args.dry_run))
         print(f"Platform : {res.get('platform')}")
         print(f"Installed: {res.get('installed')}")
         print(f"Details  : {res.get('details')}")
@@ -490,6 +598,103 @@ def _cmd_export(args: argparse.Namespace, data_dir: Path | None) -> int:
     dest = Path(args.output) if args.output else None
     out_path = export_spreadsheet(results, dest_path=dest, data_dir=data_dir)
     print(f"Exported {len(results)} test records to {out_path}")
+    return 0
+
+
+def _cmd_doctor(args: argparse.Namespace, data_dir: Path | None) -> int:
+    resolved_dir = get_data_dir(data_dir)
+    cfg_path = get_config_path(data_dir)
+    has_cfg = config_exists(data_dir)
+    cfg = load_config(data_dir=data_dir)
+    all_rows = load_results(data_dir=data_dir, include_skipped=True)
+    completed_count = sum(1 for r in all_rows if not r.skipped)
+    failed_count = sum(1 for r in all_rows if r.skipped and r.skip_reason == "test_failed")
+    skipped_count = sum(1 for r in all_rows if r.skipped and r.skip_reason != "test_failed")
+
+    conn_type = detect_connection_type()
+    speedtest_installed = importlib.util.find_spec("speedtest") is not None
+    schedule = get_schedule_status()
+    has_pw = bool(cfg.email.password or os.environ.get("NETUPGRADER_EMAIL_PASSWORD"))
+
+    cfg_mode_ok = True
+    if has_cfg and os.name != "nt":
+        try:
+            mode = cfg_path.stat().st_mode & 0o777
+            cfg_mode_ok = (mode & 0o077) == 0
+        except OSError:
+            cfg_mode_ok = True
+
+    checks = [
+        {
+            "name": "python",
+            "ok": sys.version_info >= (3, 10),
+            "detail": f"Python {sys.version.split()[0]} on {platform.system()} ({platform.machine()})",
+        },
+        {
+            "name": "config",
+            "ok": has_cfg and cfg.plan_download_mbps > 0 and cfg_mode_ok,
+            "detail": (
+                f"{cfg_path} ({'configured' if has_cfg else 'not created yet'}, "
+                f"plan={cfg.plan_download_mbps:g} Mbps)"
+                + ("" if cfg_mode_ok else " [permissions wider than 0600]")
+            ),
+        },
+        {
+            "name": "history",
+            "ok": True,
+            "detail": (
+                f"{resolved_dir / 'history.csv'} "
+                f"({completed_count} completed, {skipped_count} skipped, {failed_count} failed)"
+            ),
+        },
+        {
+            "name": "network",
+            "ok": conn_type in {"wired", "wifi"},
+            "detail": f"Active default route: {conn_type}"
+            + (" (VPN active — automatic tests skip unless --force)" if conn_type == "vpn" and cfg.skip_on_vpn else ""),
+        },
+        {
+            "name": "engines",
+            "ok": True,
+            "detail": (
+                f"preferred={cfg.preferred_engine}; cloudflare=built-in; "
+                f"speedtest-cli={'installed' if speedtest_installed else 'not installed (optional)'}"
+            ),
+        },
+        {
+            "name": "email",
+            "ok": (not cfg.email.enabled) or bool(cfg.email.smtp_host and (cfg.email.from_address or cfg.email.username) and has_pw),
+            "detail": (
+                f"enabled ({cfg.email.smtp_host or 'missing host'})"
+                if cfg.email.enabled
+                else "disabled (optional — copy/mailto available in Web UI)"
+            ),
+        },
+        {
+            "name": "scheduler",
+            "ok": bool(schedule.get("installed")),
+            "detail": str(schedule.get("details") or schedule.get("platform") or "unknown"),
+        },
+    ]
+
+    if getattr(args, "json", False):
+        print(
+            json.dumps(
+                {
+                    "version": _get_version(),
+                    "data_dir": str(resolved_dir),
+                    "checks": checks,
+                },
+                indent=2,
+            )
+        )
+        return 0
+
+    print(f"NetUpgrader Doctor (v{_get_version()})")
+    print("=" * 54)
+    for item in checks:
+        tag = "[OK]  " if item["ok"] else "[WARN]"
+        print(f"{tag} {item['name']:<10} {item['detail']}")
     return 0
 
 
@@ -523,14 +728,32 @@ def build_parser() -> argparse.ArgumentParser:
     test_parser.add_argument(
         "--force",
         action="store_true",
-        help="Skip the busy-network check and run immediately.",
+        help="Skip VPN and busy-network checks and run immediately.",
+    )
+    test_parser.add_argument(
+        "--engine",
+        choices=["auto", "cloudflare", "speedtest"],
+        default="auto",
+        help="Speed test engine to use (default: auto / config preference).",
+    )
+    test_parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Output result and summary as JSON.",
     )
 
-    subparsers.add_parser("status", help="Show speed summary, schedule status, and complaint readiness.")
+    status_parser = subparsers.add_parser("status", help="Show speed summary, schedule status, and complaint readiness.")
+    status_parser.add_argument("--json", action="store_true", help="Output status as JSON.")
 
     report_parser = subparsers.add_parser("report", help="Display (and optionally email) the weekly report.")
     report_parser.add_argument("--days", type=int, default=7, help="Number of days to summarize (default: 7).")
     report_parser.add_argument("--email", action="store_true", help="Also send the report via email.")
+    report_parser.add_argument(
+        "--scheduled",
+        action="store_true",
+        help="Run in scheduled mode (saves report locally and emails only if enabled in settings).",
+    )
+    report_parser.add_argument("--json", action="store_true", help="Output report summary as JSON.")
 
     complain_parser = subparsers.add_parser(
         "complain",
@@ -566,6 +789,9 @@ def build_parser() -> argparse.ArgumentParser:
     export_parser.add_argument("--output", "-o", default="", help="Destination CSV file path.")
     export_parser.add_argument("--days", type=int, default=None, help="Limit export to last N days.")
 
+    doctor_parser = subparsers.add_parser("doctor", help="Run system, network, and configuration diagnostics.")
+    doctor_parser.add_argument("--json", action="store_true", help="Output diagnostics as JSON.")
+
     return parser
 
 
@@ -599,6 +825,8 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_schedule(args, data_dir)
     if args.command == "export":
         return _cmd_export(args, data_dir)
+    if args.command == "doctor":
+        return _cmd_doctor(args, data_dir)
 
     parser.print_help()
     return 1
