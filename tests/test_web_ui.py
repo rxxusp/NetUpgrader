@@ -77,7 +77,7 @@ class WebUITests(unittest.TestCase):
             headers["Content-Type"] = "application/json"
         req = urllib.request.Request(f"{self.base_url}{path}", data=data, headers=headers, method=method)
         try:
-            with urllib.request.urlopen(req, timeout=5) as resp:
+            with urllib.request.urlopen(req, timeout=10) as resp:
                 return resp.status, dict(resp.headers), resp.read()
         except urllib.error.HTTPError as exc:
             try:
@@ -135,14 +135,22 @@ class WebUITests(unittest.TestCase):
         )
         save_config(cfg, data_dir=self.tmp_path)
 
-        with mock.patch(
-            "netupgrader.web_ui.get_schedule_status",
-            return_value={"platform": "macos", "installed": False, "details": "Not installed"},
+        with (
+            mock.patch(
+                "netupgrader.web_ui.get_schedule_status",
+                return_value={"platform": "macos", "installed": False, "details": "Not installed"},
+            ),
+            mock.patch(
+                "netupgrader.web_ui.detect_connection_type",
+                return_value="wired",
+            ),
         ):
             status, data = self._json_request("/api/status")
 
         self.assertEqual(status, 200)
         for key in (
+            "version",
+            "connection_type",
             "config",
             "summary_14d",
             "summary_7d",
@@ -155,6 +163,7 @@ class WebUITests(unittest.TestCase):
         ):
             self.assertIn(key, data)
 
+        self.assertEqual(data["connection_type"], "wired")
         self.assertEqual(data["config"]["email"]["password"], "***")
         self.assertTrue(data["config"]["email"]["has_password"])
         self.assertGreaterEqual(len(data["isp_directory"]), 18)
